@@ -575,9 +575,24 @@ public final class EvidenciaFinancieraService {
     private static BigDecimal saldoActual(EntityManager em,long obligacion,BigDecimal original){
         BigDecimal saldo=original;
         for(Object valor:em.createNativeQuery("""
-                SELECT a.importe_moneda_obligacion FROM aplicacion_pago a WHERE a.obligacion_id=:o
-                AND NOT EXISTS (SELECT 1 FROM reversion_aplicacion_pago rv
-                    WHERE rv.movimiento_pago_id=a.movimiento_pago_id AND rv.obligacion_id=a.obligacion_id) FOR UPDATE
+                SELECT a.importe_moneda_obligacion FROM aplicacion_pago a
+                JOIN obligacion o ON o.id=a.obligacion_id
+                WHERE a.obligacion_id=:o
+                  AND NOT EXISTS (SELECT 1 FROM reversion_aplicacion_pago rv
+                    WHERE rv.movimiento_pago_id=a.movimiento_pago_id AND rv.obligacion_id=a.obligacion_id)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM movimiento_pago_complemento mc
+                    JOIN pago_fiscal_documento pd ON pd.id=mc.pago_fiscal_documento_id
+                    JOIN pago_fiscal pf ON pf.id=pd.pago_fiscal_id
+                    LEFT JOIN contribuyente_documento cd ON cd.documento_id=pf.documento_id
+                       AND cd.contribuyente_id=o.contribuyente_id
+                    WHERE mc.movimiento_pago_id=a.movimiento_pago_id
+                      AND (cd.documento_id IS NULL OR cd.archivado_en IS NOT NULL OR
+                        COALESCE((SELECT estado FROM consulta_estado_sat es
+                            WHERE es.documento_id=pf.documento_id
+                            ORDER BY es.fecha_consulta DESC,es.id DESC LIMIT 1),'SIN_CONSULTA')
+                            NOT IN ('VIGENTE','SIN_CONSULTA'))
+                  ) FOR UPDATE
                 """).setParameter("o",obligacion).getResultList())saldo=saldo.subtract((BigDecimal)valor);
         for(Object valor:em.createNativeQuery("SELECT importe_moneda_obligacion FROM ajuste_obligacion WHERE obligacion_id=:o FOR UPDATE").setParameter("o",obligacion).getResultList())saldo=saldo.subtract((BigDecimal)valor);
         return saldo;
