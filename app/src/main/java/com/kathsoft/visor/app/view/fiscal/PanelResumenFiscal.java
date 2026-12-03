@@ -386,7 +386,8 @@ public class PanelResumenFiscal extends JPanel {
 			DefaultTableModel modelo = new DefaultTableModel(r.columnas().toArray(), 0) {
 				@Override
 				public boolean isCellEditable(int row, int col) {
-					return seleccion==Seccion.FINANCIERO && "Estado de pago".equals(getColumnName(col));
+					return seleccion==Seccion.FINANCIERO && "Estado de pago".equals(getColumnName(col))
+						&& financiero!=null && permisos.contains(Permisos.FISCAL_REGISTRAR_EVIDENCIA);
 				}
 				@Override
 				public void setValueAt(Object valor,int fila,int col){
