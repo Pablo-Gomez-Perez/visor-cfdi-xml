@@ -483,6 +483,9 @@ class MvpFiscalServiceIT {
                 igual("0", facturaCancelacion.get(columna(saldosCancelacion, "Pagos/cobros del periodo")));
                 igual("580", facturaCancelacion.get(columna(saldosCancelacion, "Saldo al corte documentado")));
                 igual("580", facturaCancelacion.get(columna(saldosCancelacion, "Pagos REP excluidos por estado / archivado")));
+                // El saldo disponible para nuevas aplicaciones coincide con Financiero:
+                // un REP cancelado no debe bloquear para siempre un pago de sustitución.
+                igual("580",financiera.sugerirPagoTotal(actor,titular,FACTURA).pendiente());
             }
             var ivaCancelacion = resumen.consultar(actor, julio, Seccion.IVA, 0);
             assertNull(documento(ivaCancelacion, "Factura documento", FACTURA).get(columna(ivaCancelacion, "IVA realizadoDR")));
