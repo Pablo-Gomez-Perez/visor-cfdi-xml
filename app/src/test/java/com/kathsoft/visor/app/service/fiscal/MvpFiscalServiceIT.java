@@ -701,6 +701,76 @@ class MvpFiscalServiceIT {
             } finally {
                 java.util.TimeZone.setDefault(zonaAnterior);
             }
+
+            // Integración de nuevo flujo: una factura PUE con forma 01 es PUE declarada,
+            // no un movimiento financiero inventado, ni saldo documentado cero.
+            jpa.enTransaccion(em->{
+                comprobante(em,a,b,1310,"I",7,2,"MXN","100","116","PUE","VIGENTE",true);
+                ejecutar(em,"UPDATE cfdi SET forma_pago='01' WHERE documento_id=1310");
+                comprobante(em,a,b,1311,"I",7,3,"MXN","100","116","PPD","VIGENTE",true);
+                comprobante(em,a,b,1312,"I",7,4,"MXN","100","116","PPD",null,true);
+                iva(em,1312,"100","16");
+                rep(em,a,b,2312,1312,7,10,"MXN","MXN","58","58","116","58",1,
+                    "50","8","1",null,null,"2.0");
+                rep(em,a,b,2313,1312,7,13,"MXN","MXN","58","58","58","0",2,
+                    "50","8","1",null,null,"2.0");
+                return null;
+            });
+            var financieroPue=resumen.consultar(actor,periodoDocumento(julio,1310),Seccion.FINANCIERO,0);
+            var filaPue=documento(financieroPue,"Documento",1310);
+            assertEquals("PAGADO_SEGUN_CFDI_PUE",filaPue.get(columna(financieroPue,"Estado de pago")));
+            assertNull(filaPue.get(columna(financieroPue,"Saldo al corte documentado")));
+            igual("0",filaPue.get(columna(financieroPue,"Saldo operativo")));
+            assertEquals("01",filaPue.get(columna(financieroPue,"Forma pago")));
+            assertTrue(financiera.historial(actor,a,1310).isEmpty());
+
+            // Pago total manual: conserva fecha de emisión sugerida y permite revertir
+            // por un evento compensatorio, sin eliminar el asiento/aplicación original.
+            var sugerencia=financiera.sugerirPagoTotal(actor,a,1311);
+            assertEquals(LocalDate.of(2026,7,3),sugerencia.fecha());
+            igual("116",sugerencia.pendiente());
+            long pagoManualTotal=financiera.liquidarTotal(actor,a,1311,sugerencia.fecha().atTime(12,0));
+            assertEquals(1,financiera.historial(actor,a,1311).size());
+            assertTrue(financiera.historial(actor,a,1311).get(0).admiteReversion());
+            var pagadoManual=resumen.consultar(actor,periodoDocumento(julio,1311),Seccion.FINANCIERO,0);
+            igual("0",documento(pagadoManual,"Documento",1311).get(columna(pagadoManual,"Saldo al corte documentado")));
+            financiera.revertirManual(actor,a,1311,pagoManualTotal,"Fecha de pago inicialmente capturada de forma equivocada");
+            assertTrue(financiera.historial(actor,a,1311).get(0).revertido());
+            assertFalse(financiera.historial(actor,a,1311).get(0).admiteReversion());
+            assertThrows(IllegalArgumentException.class,
+                ()->financiera.revertirManual(actor,a,1311,pagoManualTotal,"Segunda reversión"));
+            assertThrows(SecurityException.class,
+                ()->financiera.revertirManual(actor,b,1311,pagoManualTotal,"Titular diferente"));
+            var revertidoManual=resumen.consultar(actor,periodoDocumento(julio,1311),Seccion.FINANCIERO,0);
+            igual("116",documento(revertidoManual,"Documento",1311).get(columna(revertidoManual,"Saldo al corte documentado")));
+            assertTrue(financiera.aplicacionesNoVinculadas(actor,a,1311).isEmpty());
+            // La misma referencia se puede usar tras la reversión, sin duplicar el saldo.
+            financiera.liquidarTotal(actor,a,1311,LocalDateTime.of(2026,7,4,12,0));
+            var corregido=resumen.consultar(actor,periodoDocumento(julio,1311),Seccion.FINANCIERO,0);
+            igual("0",documento(corregido,"Documento",1311).get(columna(corregido,"Saldo al corte documentado")));
+
+            // Una factura sin consulta SAT no debe quedar bloqueada de forma
+            // permanente: aplica administrativamente el REP sin presumir vigencia fiscal.
+            assertEquals(2,financiera.referencias(actor,a,1312).size());
+            assertTrue(financiera.referencias(actor,a,1312).stream().allMatch(
+                EvidenciaFinancieraService.ReferenciaRep::candidataAplicable));
+            var antesRastreo=resumen.consultar(actor,periodoDocumento(julio,1312),Seccion.FINANCIERO,0);
+            assertEquals(2L,((Number)documento(antesRastreo,"Documento",1312)
+                .get(columna(antesRastreo,"REP listos para rastreo"))).longValue());
+            var primerRastreo=financiera.rastrearYAplicarRep(actor,a);
+            assertTrue(primerRastreo.detectados()>=2);
+            assertTrue(primerRastreo.aplicados()>=2);
+            assertTrue(financiera.referencias(actor,a,1312).isEmpty());
+            var despuesRastreo=resumen.consultar(actor,periodoDocumento(julio,1312),Seccion.FINANCIERO,0);
+            var facturaRastreada=documento(despuesRastreo,"Documento",1312);
+            igual("0",facturaRastreada.get(columna(despuesRastreo,"Saldo al corte documentado")));
+            assertEquals(0L,((Number)facturaRastreada.get(columna(despuesRastreo,"REP sin aplicar"))).longValue());
+            assertEquals(2,financiera.historial(actor,a,1312).size());
+            assertTrue(financiera.historial(actor,a,1312).stream().allMatch(
+                h->"COMPLEMENTO".equals(h.origen())&&!h.admiteReversion()));
+            financiera.rastrearYAplicarRep(actor,a);
+            assertEquals(2,financiera.historial(actor,a,1312).size());
+            assertThrows(SecurityException.class,()->financiera.rastrearYAplicarRep(lector,a));
         }
     }
 }
