@@ -118,7 +118,7 @@ public final class TercerosFiscalService {
                 FROM activos u JOIN cfdi cf ON cf.documento_id=u.documento_id
                 LEFT JOIN obligaciones o ON o.documento_id=u.documento_id
                 LEFT JOIN rep_sugerencias rs ON rs.documento_id=u.documento_id
-                WHERE u.fecha_emision>=:desde AND u.fecha_emision<:hasta AND u.tipo='I'
+                WHERE ((u.fecha_emision>=:desde AND u.fecha_emision<:hasta) OR (:documento>0 AND u.documento_id=:documento)) AND u.tipo='I'
                 """+FiscalSql.filtros(f,"u")+" ORDER BY u.fecha_emision DESC,u.documento_id DESC,o.obligacion_id";
             return ImpuestosService.tabla(em,sql,f,pagina,List.of("Documento","UUID","Fecha emisión","Tercero ID","RFC","Tercero","Sentido","Tipo","Moneda CFDI","SAT","Método pago","Forma pago","Obligación ID","Naturaleza financiera","Total documental","Obligación original","Saldo inicial documentado","Pagos/cobros del periodo","Ajustes del periodo","Importe ajustado","Saldo al corte documentado","Estado del saldo","Estado de pago","Saldo operativo","Naturaleza general","Categoría general","Moneda obligación","Pagos REP excluidos por estado / archivado","REP sin aplicar","REP listos para rastreo","Importe REP sugerido (moneda factura)"),"Filtro de emisión inclusivo; REP de otros periodos se rastrean globalmente con el botón masivo. PUE declarado es indicio documental de cobro, NO movimiento registrado ni acreditamiento. REP con SAT SIN_CONSULTA pueden aplicarse administrativamente con advertencia, no se confunden con vigencia confirmada. Orden inicial por emisión descendente.");
         });
