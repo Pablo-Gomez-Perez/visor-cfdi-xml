@@ -25,6 +25,8 @@ public final class TercerosFiscalService {
           FROM aplicacion_pago a JOIN movimiento_pago m ON m.id=a.movimiento_pago_id
           JOIN obligacion o ON o.id=a.obligacion_id AND o.contribuyente_id=m.contribuyente_id
           WHERE o.contribuyente_id=:t AND m.fecha_movimiento<:hasta
+            AND NOT EXISTS (SELECT 1 FROM reversion_aplicacion_pago rv
+                WHERE rv.movimiento_pago_id=a.movimiento_pago_id AND rv.obligacion_id=a.obligacion_id)
         ),pagos AS (
           SELECT a.obligacion_id,SUM(CASE WHEN a.evidencia_disponible=1 AND a.fecha_movimiento<:desde THEN a.importe_moneda_obligacion ELSE 0 END) anterior,
             SUM(CASE WHEN a.evidencia_disponible=1 AND a.fecha_movimiento>=:desde THEN a.importe_moneda_obligacion ELSE 0 END) periodo,
@@ -102,7 +104,7 @@ public final class TercerosFiscalService {
                          WHEN o.obligacion_id IS NULL THEN 'SALDO_PENDIENTE_CORROBORAR'
                          ELSE 'SALDO_DOCUMENTADO_HISTORIA_PARCIAL' END estado,
                     CASE WHEN o.obligacion_id IS NOT NULL AND o.saldo_cierre<=0 THEN 'PAGADO'
-                         WHEN o.obligacion_id IS NOT NULL AND o.pago_periodo>0 THEN 'PARCIALMENTE'
+                         WHEN o.obligacion_id IS NOT NULL AND o.saldo_cierre<o.monto_original THEN 'PARCIALMENTE'
                          WHEN o.obligacion_id IS NULL AND cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL
                               AND u.estado_sat<>'CANCELADO' THEN 'PAGADO_SEGUN_CFDI_PUE'
                          ELSE 'POR_PAGAR' END estado_operativo,
