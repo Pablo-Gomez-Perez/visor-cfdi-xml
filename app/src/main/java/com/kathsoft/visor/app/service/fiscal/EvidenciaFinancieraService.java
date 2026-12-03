@@ -82,6 +82,7 @@ public final class EvidenciaFinancieraService {
                 FROM obligacion o JOIN aplicacion_pago a ON a.obligacion_id=o.id
                 JOIN movimiento_pago m ON m.id=a.movimiento_pago_id AND m.contribuyente_id=o.contribuyente_id
                 WHERE o.contribuyente_id=:t AND o.documento_id=:d AND m.origen='MANUAL'
+                  AND NOT EXISTS(SELECT 1 FROM reversion_aplicacion_pago rv WHERE rv.movimiento_pago_id=m.id AND rv.obligacion_id=o.id)
                   AND NOT EXISTS(SELECT 1 FROM movimiento_pago_complemento mc
                     WHERE mc.movimiento_pago_id=m.id)
                   AND NOT EXISTS(SELECT 1 FROM aplicacion_pago otra
@@ -120,7 +121,9 @@ public final class EvidenciaFinancieraService {
                 FROM movimiento_pago m JOIN aplicacion_pago a ON a.movimiento_pago_id=m.id
                 JOIN obligacion o ON o.id=a.obligacion_id AND o.contribuyente_id=m.contribuyente_id
                 WHERE m.id=:m AND m.contribuyente_id=:t AND m.origen='MANUAL'
-                  AND o.documento_id=:d AND o.naturaleza=:n FOR UPDATE
+                  AND o.documento_id=:d AND o.naturaleza=:n
+                  AND NOT EXISTS(SELECT 1 FROM reversion_aplicacion_pago rv WHERE rv.movimiento_pago_id=m.id AND rv.obligacion_id=o.id)
+                  FOR UPDATE
                 """).setParameter("m",movimientoId).setParameter("t",titular).setParameter("d",documento)
                 .setParameter("n",d.naturaleza()).getResultList();
             if(aplicaciones.size()!=1)throw new SecurityException("Movimiento manual no disponible para esta factura y contribuyente");
@@ -313,6 +316,117 @@ public final class EvidenciaFinancieraService {
         return new ResultadoRastreo(detectados,aplicados,omitidos,List.copyOf(incidencias));
     }
 
+
+    /** Evento visible en el historial de movimientos de una factura. */
+    public record MovimientoHistorial(long id,LocalDateTime fecha,String moneda,
+            BigDecimal importe,BigDecimal aplicado,String referencia,String origen,
+            boolean vinculado,boolean revertido){
+        @Override public String toString(){
+            return fecha+" · "+aplicado.toPlainString()+" "+moneda+" · "+origen
+                    +(vinculado?" · REP":"")+(revertido?" · REVERTIDO":"")
+                    +(referencia==null?"":" · "+referencia);
+        }
+        /** Sólo las aplicaciones MANUAL sin vínculo REP son reversibles desde el formulario. */
+        public boolean admiteReversion(){return !revertido&&!vinculado&&"MANUAL".equals(origen);}
+    }
+
+    /** Recupera todas las aplicaciones de la factura, incluidas las revertidas y conciliadas. */
+    @SuppressWarnings("unchecked")
+    public List<MovimientoHistorial> historial(Long actor,long titular,long documento){
+        return jpa.consultar(em->{
+            AccesoFiscal.exigir(em,actor,titular,Permisos.FISCAL_CONSULTAR);
+            AccesoFiscal.documento(em,titular,documento,false);
+            List<Object[]> filas=em.createNativeQuery("""
+                SELECT m.id,m.fecha_movimiento,m.moneda,m.importe,a.importe_moneda_obligacion,
+                  m.referencia,m.origen,
+                  EXISTS(SELECT 1 FROM movimiento_pago_complemento mc WHERE mc.movimiento_pago_id=m.id),
+                  EXISTS(SELECT 1 FROM reversion_aplicacion_pago rv WHERE rv.movimiento_pago_id=m.id AND rv.obligacion_id=o.id)
+                FROM obligacion o JOIN aplicacion_pago a ON a.obligacion_id=o.id
+                JOIN movimiento_pago m ON m.id=a.movimiento_pago_id AND m.contribuyente_id=o.contribuyente_id
+                WHERE o.contribuyente_id=:t AND o.documento_id=:d
+                ORDER BY m.fecha_movimiento DESC,m.id DESC LIMIT 300
+                """).setParameter("t",titular).setParameter("d",documento).getResultList();
+            return filas.stream().map(v->new MovimientoHistorial(n(v[0]),fecha(v[1]),v[2].toString(),
+                (BigDecimal)v[3],(BigDecimal)v[4],v[5]==null?null:v[5].toString(),
+                v[6].toString(),Boolean.TRUE.equals(v[7])||(v[7] instanceof Number n&&n.intValue()!=0),
+                Boolean.TRUE.equals(v[8])||(v[8] instanceof Number n&&n.intValue()!=0))).toList();
+        });
+    }
+
+    /**
+     * Reversión compensatoria: NO borra ni modifica movimiento_pago ni aplicacion_pago.
+     * La nueva fila neutraliza exclusivamente su efecto financiero; conserva historial,
+     * actor, motivo y fecha. No se revierte un pago ya vinculado con REP.
+     */
+    public void revertirManual(Long actor,long titular,long documento,long movimiento,String motivo){
+        String razon=texto(motivo,600);
+        jpa.enTransaccion(em->{
+            acceso(em,actor,titular,documento);
+            List<?> registros=em.createNativeQuery("""
+                SELECT o.id FROM obligacion o JOIN aplicacion_pago a ON a.obligacion_id=o.id
+                JOIN movimiento_pago m ON m.id=a.movimiento_pago_id AND m.contribuyente_id=o.contribuyente_id
+                WHERE o.contribuyente_id=:t AND o.documento_id=:d AND m.id=:m AND m.origen='MANUAL'
+                FOR UPDATE
+                """).setParameter("t",titular).setParameter("d",documento).setParameter("m",movimiento).getResultList();
+            if(registros.size()!=1)throw new IllegalArgumentException("Sólo puede revertirse un pago manual de esta factura");
+            long obligacion=n(registros.get(0));
+            if(!em.createNativeQuery("SELECT 1 FROM movimiento_pago_complemento WHERE movimiento_pago_id=:m FOR UPDATE")
+                    .setParameter("m",movimiento).getResultList().isEmpty())
+                throw new IllegalArgumentException("El pago está vinculado con REP y no admite reversión manual");
+            if(!em.createNativeQuery("""
+                SELECT 1 FROM reversion_aplicacion_pago
+                WHERE movimiento_pago_id=:m AND obligacion_id=:o FOR UPDATE
+                """).setParameter("m",movimiento).setParameter("o",obligacion).getResultList().isEmpty())
+                throw new IllegalArgumentException("El pago ya fue revertido");
+            em.createNativeQuery("""
+                INSERT INTO reversion_aplicacion_pago(movimiento_pago_id,obligacion_id,usuario_id,motivo)
+                VALUES (:m,:o,:u,:razon)
+                """).setParameter("m",movimiento).setParameter("o",obligacion)
+                    .setParameter("u",actor).setParameter("razon",razon).executeUpdate();
+            auditar(em,actor,titular,documento,"REVERTIR_PAGO_MANUAL",
+                razon+"; movimiento="+movimiento+"; obligacion="+obligacion);
+            return null;
+        });
+    }
+
+    /** Datos que pueden usarse para completar un pago manual total en un solo paso. */
+    public record PagoTotalSugerido(LocalDate fecha,String moneda,BigDecimal pendiente,
+            String metodoPago,String formaPago){}
+
+    /**
+     * Calcula saldo sin modificar nada. Si no hay obligación previa, parte del
+     * total de la factura. El indicador PUE no inventa una aplicación financiera.
+     */
+    public PagoTotalSugerido sugerirPagoTotal(Long actor,long titular,long documento){
+        return jpa.consultar(em->{
+            AccesoFiscal.exigir(em,actor,titular,Permisos.FISCAL_CONSULTAR);
+            AccesoFiscal.documento(em,titular,documento,false);
+            Datos d=datos(em,titular,documento);
+            @SuppressWarnings("unchecked")
+            List<Object[]> filas=em.createNativeQuery("""
+                SELECT o.id,c.metodo_pago,c.forma_pago FROM cfdi c
+                LEFT JOIN obligacion o ON o.documento_id=c.documento_id AND o.contribuyente_id=:t
+                  AND o.naturaleza=:n
+                WHERE c.documento_id=:d
+                """).setParameter("t",titular).setParameter("n",d.naturaleza())
+                .setParameter("d",documento).getResultList();
+            Object[] f=filas.get(0);
+            BigDecimal pendiente=f[0]==null?d.total():saldoActual(em,n(f[0]),d.total());
+            return new PagoTotalSugerido(d.fecha(),d.moneda(),pendiente,
+                f[1]==null?"":f[1].toString(),f[2]==null?"":f[2].toString());
+        });
+    }
+
+    /** Confirmación explícita de pago completo, con fecha sugerida de emisión. */
+    public long liquidarTotal(Long actor,long titular,long documento,LocalDateTime fecha){
+        Objects.requireNonNull(fecha);
+        PagoTotalSugerido sug=sugerirPagoTotal(actor,titular,documento);
+        if(sug.pendiente().signum()<=0)throw new IllegalArgumentException("La factura no tiene saldo pendiente por aplicar");
+        return registrar(actor,titular,documento,new Pago(fecha,sug.moneda(),sug.pendiente(),sug.pendiente(),
+            "TOTAL-CONFIRMADO-"+documento,
+            "Cobro/pago total confirmado manualmente por usuario; comprobar soporte y fecha efectiva",null));
+    }
+
     /** Resuelve el soporte por UUID dentro del alcance autorizado antes de aplicar el ajuste. */
     public long ajustarPorUuid(Long actor,long titular,long documento,String uuid,LocalDate fecha,String tipo,BigDecimal importe,String motivo) {
         Long id=jpa.consultar(em->{
@@ -337,7 +451,10 @@ public final class EvidenciaFinancieraService {
             Datos d=datos(em,titular,documento);long obligacion=obligacion(em,titular,documento,d);
             if(pago.moneda().equals(d.moneda())&&pago.importePago().compareTo(pago.importeFactura())!=0)throw new IllegalArgumentException("Importes distintos para una misma moneda");
             if(pago.fecha().toLocalDate().isBefore(d.fecha()))throw new IllegalArgumentException("Anticipo anterior a factura requiere revisión y soporte específico");
-            var repetidos=em.createNativeQuery("SELECT m.id FROM movimiento_pago m JOIN aplicacion_pago a ON a.movimiento_pago_id=m.id WHERE a.obligacion_id=:o AND m.referencia=:r FOR UPDATE")
+            var repetidos=em.createNativeQuery("SELECT m.id FROM movimiento_pago m JOIN aplicacion_pago a ON a.movimiento_pago_id=m.id
+                WHERE a.obligacion_id=:o AND m.referencia=:r AND NOT EXISTS(
+                    SELECT 1 FROM reversion_aplicacion_pago rv
+                    WHERE rv.movimiento_pago_id=m.id AND rv.obligacion_id=a.obligacion_id) FOR UPDATE")
                 .setParameter("o",obligacion).setParameter("r",pago.referencia()).getResultList();
             if(!repetidos.isEmpty())throw new IllegalArgumentException("Referencia ya aplicada a esta factura");
             @SuppressWarnings("unchecked") List<Object[]> reps=em.createNativeQuery("""
@@ -422,7 +539,9 @@ public final class EvidenciaFinancieraService {
     }
     private static BigDecimal saldoActual(EntityManager em,long obligacion,BigDecimal original){
         BigDecimal saldo=original;
-        for(Object valor:em.createNativeQuery("SELECT importe_moneda_obligacion FROM aplicacion_pago WHERE obligacion_id=:o FOR UPDATE").setParameter("o",obligacion).getResultList())saldo=saldo.subtract((BigDecimal)valor);
+        for(Object valor:em.createNativeQuery("SELECT a.importe_moneda_obligacion FROM aplicacion_pago a WHERE a.obligacion_id=:o
+                AND NOT EXISTS (SELECT 1 FROM reversion_aplicacion_pago rv
+                    WHERE rv.movimiento_pago_id=a.movimiento_pago_id AND rv.obligacion_id=a.obligacion_id) FOR UPDATE").setParameter("o",obligacion).getResultList())saldo=saldo.subtract((BigDecimal)valor);
         for(Object valor:em.createNativeQuery("SELECT importe_moneda_obligacion FROM ajuste_obligacion WHERE obligacion_id=:o FOR UPDATE").setParameter("o",obligacion).getResultList())saldo=saldo.subtract((BigDecimal)valor);
         return saldo;
     }
