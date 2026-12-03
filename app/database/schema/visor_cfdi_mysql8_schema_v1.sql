@@ -1213,6 +1213,25 @@ CREATE TABLE `reversion_aplicacion_pago` (
   CONSTRAINT `chk_rev_motivo` CHECK (char_length(trim(`motivo`)) > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+-- Marca manual de factura PUE excepcionalmente pendiente (sin modificar XML).
+CREATE TABLE `estado_pago_evento` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `contribuyente_id` bigint unsigned NOT NULL,
+  `documento_id` bigint unsigned NOT NULL,
+  `usuario_id` bigint unsigned NOT NULL,
+  `estado` varchar(25) NOT NULL,
+  `motivo` varchar(600) NOT NULL,
+  `creado_en` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  KEY `idx_estado_pago_documento` (`contribuyente_id`,`documento_id`,`id`),
+  KEY `fk_estado_pago_usuario` (`usuario_id`),
+  CONSTRAINT `fk_estado_pago_doc` FOREIGN KEY (`contribuyente_id`,`documento_id`)
+    REFERENCES `contribuyente_documento` (`contribuyente_id`,`documento_id`),
+  CONSTRAINT `fk_estado_pago_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `usuario` (`id`),
+  CONSTRAINT `chk_estado_pago_estado` CHECK (`estado` IN ('POR_PAGAR')),
+  CONSTRAINT `chk_estado_pago_motivo` CHECK (char_length(trim(`motivo`)) > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 -- visor_cfdi.bitacora_cambio definición
 
 CREATE TABLE `bitacora_cambio` (
