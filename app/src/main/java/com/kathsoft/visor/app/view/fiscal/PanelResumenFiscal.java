@@ -619,15 +619,33 @@ public class PanelResumenFiscal extends JPanel {
 					return;
 				}
 				String metodo=sugerencia.metodoPago().isBlank()?"Sin método":sugerencia.metodoPago();
-				int confirmar=JOptionPane.showConfirmDialog(this,
-					"Confirmar que se pagó/cobró el saldo completo: "+sugerencia.pendiente()
-					+" "+sugerencia.moneda()+"\nFecha propuesta: "+sugerencia.fecha()
-					+"\nMétodo del CFDI: "+metodo+"\n"
-					+"Esta aplicación es una confirmación administrativa, no una validación bancaria.",
-					"Marcar como pagado",JOptionPane.YES_NO_OPTION,JOptionPane.QUESTION_MESSAGE);
+				JFormattedTextField fechaEfectiva=new JFormattedTextField();
+				try{
+					MaskFormatter mascara=new MaskFormatter("##-##-####");
+					mascara.setPlaceholderCharacter('_');
+					mascara.install(fechaEfectiva);
+				}catch(java.text.ParseException ex){
+					estado.setText("No se pudo preparar la captura de fecha: "+ex.getMessage());
+					return;
+				}
+				java.time.format.DateTimeFormatter formato=java.time.format.DateTimeFormatter.ofPattern("dd-MM-uuuu");
+				fechaEfectiva.setText(sugerencia.fecha().format(formato));
+				int confirmar=JOptionPane.showConfirmDialog(this,new Object[]{
+					"Saldo a pagar/cobrar: "+sugerencia.pendiente()+" "+sugerencia.moneda(),
+					"Método del CFDI: "+metodo,
+					"Fecha efectiva del pago (dd-mm-aaaa):",fechaEfectiva,
+					"Verifique la fecha real: afecta al periodo administrativo del movimiento."
+				},"Marcar como pagado",JOptionPane.YES_NO_OPTION,JOptionPane.QUESTION_MESSAGE);
 				if(confirmar!=JOptionPane.YES_OPTION)return;
+				java.time.LocalDate fechaConfirmada;
+				try{
+					fechaConfirmada=java.time.LocalDate.parse(fechaEfectiva.getText(),formato);
+				}catch(java.time.format.DateTimeParseException ex){
+					estado.setText("Fecha inválida. Se requiere dd-mm-aaaa y una fecha civil válida.");
+					return;
+				}
 				ejecutar(()->backend.liquidarTotal(actor,titularId,documento,
-					sugerencia.fecha().atTime(12,0)),id->consultar(aplicado,pagina));
+					fechaConfirmada.atTime(12,0)),id->consultar(aplicado,pagina));
 			});
 		}else if("Por pagar".equals(accion)){
 			EvidenciaFinancieraService backend=financiero;
