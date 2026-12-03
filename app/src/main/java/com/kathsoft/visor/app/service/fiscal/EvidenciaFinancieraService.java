@@ -451,10 +451,12 @@ public final class EvidenciaFinancieraService {
             Datos d=datos(em,titular,documento);long obligacion=obligacion(em,titular,documento,d);
             if(pago.moneda().equals(d.moneda())&&pago.importePago().compareTo(pago.importeFactura())!=0)throw new IllegalArgumentException("Importes distintos para una misma moneda");
             if(pago.fecha().toLocalDate().isBefore(d.fecha()))throw new IllegalArgumentException("Anticipo anterior a factura requiere revisión y soporte específico");
-            var repetidos=em.createNativeQuery("SELECT m.id FROM movimiento_pago m JOIN aplicacion_pago a ON a.movimiento_pago_id=m.id
+            var repetidos=em.createNativeQuery("""
+                SELECT m.id FROM movimiento_pago m JOIN aplicacion_pago a ON a.movimiento_pago_id=m.id
                 WHERE a.obligacion_id=:o AND m.referencia=:r AND NOT EXISTS(
                     SELECT 1 FROM reversion_aplicacion_pago rv
-                    WHERE rv.movimiento_pago_id=m.id AND rv.obligacion_id=a.obligacion_id) FOR UPDATE")
+                    WHERE rv.movimiento_pago_id=m.id AND rv.obligacion_id=a.obligacion_id) FOR UPDATE
+                """)
                 .setParameter("o",obligacion).setParameter("r",pago.referencia()).getResultList();
             if(!repetidos.isEmpty())throw new IllegalArgumentException("Referencia ya aplicada a esta factura");
             @SuppressWarnings("unchecked") List<Object[]> reps=em.createNativeQuery("""
@@ -539,9 +541,11 @@ public final class EvidenciaFinancieraService {
     }
     private static BigDecimal saldoActual(EntityManager em,long obligacion,BigDecimal original){
         BigDecimal saldo=original;
-        for(Object valor:em.createNativeQuery("SELECT a.importe_moneda_obligacion FROM aplicacion_pago a WHERE a.obligacion_id=:o
+        for(Object valor:em.createNativeQuery("""
+                SELECT a.importe_moneda_obligacion FROM aplicacion_pago a WHERE a.obligacion_id=:o
                 AND NOT EXISTS (SELECT 1 FROM reversion_aplicacion_pago rv
-                    WHERE rv.movimiento_pago_id=a.movimiento_pago_id AND rv.obligacion_id=a.obligacion_id) FOR UPDATE").setParameter("o",obligacion).getResultList())saldo=saldo.subtract((BigDecimal)valor);
+                    WHERE rv.movimiento_pago_id=a.movimiento_pago_id AND rv.obligacion_id=a.obligacion_id) FOR UPDATE
+                """).setParameter("o",obligacion).getResultList())saldo=saldo.subtract((BigDecimal)valor);
         for(Object valor:em.createNativeQuery("SELECT importe_moneda_obligacion FROM ajuste_obligacion WHERE obligacion_id=:o FOR UPDATE").setParameter("o",obligacion).getResultList())saldo=saldo.subtract((BigDecimal)valor);
         return saldo;
     }
