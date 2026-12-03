@@ -99,16 +99,19 @@ public final class TercerosFiscalService {
                 SELECT u.documento_id,u.uuid,u.fecha_emision,u.tercero_id,u.rfc_tercero,u.nombre_tercero,u.sentido,u.tipo,u.moneda,u.estado_sat,
                     cf.metodo_pago,cf.forma_pago,
                     o.obligacion_id,o.naturaleza,u.total,o.monto_original,o.saldo_inicial,o.pago_periodo,o.ajuste_periodo,o.ajustado,o.saldo_cierre,
-                    CASE WHEN o.obligacion_id IS NULL AND cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL
+                    CASE WHEN o.obligacion_id IS NULL AND ev.estado='POR_PAGAR' THEN 'PUE_DECLARADO_RECHAZADO_POR_USUARIO'
+                         WHEN o.obligacion_id IS NULL AND cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL
                              AND u.estado_sat<>'CANCELADO' THEN 'PUE_DECLARADO_SIN_EVIDENCIA'
                          WHEN o.obligacion_id IS NULL THEN 'SALDO_PENDIENTE_CORROBORAR'
                          ELSE 'SALDO_DOCUMENTADO_HISTORIA_PARCIAL' END estado,
                     CASE WHEN o.obligacion_id IS NOT NULL AND o.saldo_cierre<=0 THEN 'PAGADO'
                          WHEN o.obligacion_id IS NOT NULL AND o.saldo_cierre<o.monto_original THEN 'PARCIALMENTE'
+                         WHEN o.obligacion_id IS NULL AND ev.estado='POR_PAGAR' THEN 'POR_PAGAR'
                          WHEN o.obligacion_id IS NULL AND cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL
                               AND u.estado_sat<>'CANCELADO' THEN 'PAGADO_SEGUN_CFDI_PUE'
                          ELSE 'POR_PAGAR' END estado_operativo,
                     CASE WHEN o.obligacion_id IS NOT NULL THEN o.saldo_cierre
+                         WHEN ev.estado='POR_PAGAR' THEN u.total
                          WHEN cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL
                               AND u.estado_sat<>'CANCELADO' THEN 0 END saldo_operativo,
                     u.naturaleza,u.categoria,o.moneda moneda_obligacion,o.pagos_sin_confirmar,
@@ -116,6 +119,8 @@ public final class TercerosFiscalService {
                     COALESCE(rs.rep_con_estado_vigente,0) rep_aplicables,
                     CASE WHEN rs.rep_con_estado_vigente>0 THEN rs.importe_rep_sugerido END rep_pendiente_obligacion
                 FROM activos u JOIN cfdi cf ON cf.documento_id=u.documento_id
+                LEFT JOIN estado_pago_evento ev ON ev.id=(SELECT MAX(e.id) FROM estado_pago_evento e
+                    WHERE e.contribuyente_id=:t AND e.documento_id=u.documento_id)
                 LEFT JOIN obligaciones o ON o.documento_id=u.documento_id
                 LEFT JOIN rep_sugerencias rs ON rs.documento_id=u.documento_id
                 WHERE ((u.fecha_emision>=:desde AND u.fecha_emision<:hasta) OR (:documento>0 AND u.documento_id=:documento)) AND u.tipo='I'
