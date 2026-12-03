@@ -392,9 +392,16 @@ public class PanelResumenFiscal extends JPanel {
 				@Override
 				public void setValueAt(Object valor,int fila,int col){
 					if(seleccion==Seccion.FINANCIERO && "Estado de pago".equals(getColumnName(col))){
+						String anterior=String.valueOf(getValueAt(fila,col));
+						String nuevo=String.valueOf(valor);
+						boolean sinCambio=("Pagado".equals(nuevo)
+									&& ("PAGADO".equals(anterior)||"PAGADO_SEGUN_CFDI_PUE".equals(anterior)))
+								|| ("Por pagar".equals(nuevo)&&"POR_PAGAR".equals(anterior))
+								|| ("Parcialmente pagado".equals(nuevo)&&"PARCIALMENTE".equals(anterior));
+						if(sinCambio)return;
 						Object documento=getValueAt(fila,0);
 						if(documento instanceof Number n)
-							SwingUtilities.invokeLater(()->cambiarEstadoPago(n.longValue(),String.valueOf(valor)));
+							SwingUtilities.invokeLater(()->cambiarEstadoPago(n.longValue(),nuevo));
 						return;
 					}
 					super.setValueAt(valor,fila,col);
@@ -411,7 +418,24 @@ public class PanelResumenFiscal extends JPanel {
 						JComboBox<String> opciones=new JComboBox<>(new String[] {
 							"Por pagar","Pagado","Parcialmente pagado"
 						});
-						destino.getColumnModel().getColumn(c).setCellEditor(new DefaultCellEditor(opciones));
+						destino.getColumnModel().getColumn(c).setCellEditor(new DefaultCellEditor(opciones){
+							private static final long serialVersionUID=1L;
+							@Override
+							public java.awt.Component getTableCellEditorComponent(JTable tabla,Object valor,
+									boolean seleccionado,int fila,int columna){
+								String actual=valor==null?"":valor.toString();
+								String opcion=switch(actual){
+									case "PAGADO","PAGADO_SEGUN_CFDI_PUE" -> "Pagado";
+									case "PARCIALMENTE","PARCIALMENTE_CON_AJUSTES" -> "Parcialmente pagado";
+									case "POR_PAGAR" -> "Por pagar";
+									default -> "";
+								};
+								java.awt.Component editor=super.getTableCellEditorComponent(tabla,
+									opcion,seleccionado,fila,columna);
+								if(opcion.isBlank())opciones.setSelectedIndex(-1);
+								return editor;
+							}
+						});
 						destino.getColumnModel().getColumn(c).setCellRenderer(new javax.swing.table.DefaultTableCellRenderer(){
 							private static final long serialVersionUID=1L;
 							@Override protected void setValue(Object valor){
