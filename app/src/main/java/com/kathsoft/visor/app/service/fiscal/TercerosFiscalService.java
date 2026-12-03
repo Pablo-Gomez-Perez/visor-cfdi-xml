@@ -76,11 +76,11 @@ public final class TercerosFiscalService {
                 ,rep_sugerencias AS (
                   SELECT fac.documento_id,
                     COUNT(*) rep_detectados,
-                    SUM(CASE WHEN rep.estado_sat='VIGENTE' AND fac.estado_sat='VIGENTE'
+                    SUM(CASE WHEN rep.estado_sat IN ('VIGENTE','SIN_CONSULTA') AND fac.estado_sat IN ('VIGENTE','SIN_CONSULTA') AND rep.sentido=fac.sentido
                         AND pd.moneda=fac.moneda AND pd.importe_pagado>0
                         AND (pd.moneda=p.moneda OR pd.equivalencia_dr>0)
                       THEN 1 ELSE 0 END) rep_con_estado_vigente,
-                    SUM(CASE WHEN rep.estado_sat='VIGENTE' AND fac.estado_sat='VIGENTE'
+                    SUM(CASE WHEN rep.estado_sat IN ('VIGENTE','SIN_CONSULTA') AND fac.estado_sat IN ('VIGENTE','SIN_CONSULTA') AND rep.sentido=fac.sentido
                         AND pd.moneda=fac.moneda AND pd.importe_pagado>0
                         AND (pd.moneda=p.moneda OR pd.equivalencia_dr>0)
                       THEN pd.importe_pagado ELSE 0 END) importe_rep_sugerido
@@ -94,18 +94,31 @@ public final class TercerosFiscalService {
                   )
                   GROUP BY fac.documento_id
                 )
-                SELECT u.documento_id,u.uuid,u.tercero_id,u.rfc_tercero,u.nombre_tercero,u.sentido,u.tipo,u.moneda,u.estado_sat,
+                SELECT u.documento_id,u.uuid,u.fecha_emision,u.tercero_id,u.rfc_tercero,u.nombre_tercero,u.sentido,u.tipo,u.moneda,u.estado_sat,
+                    cf.metodo_pago,cf.forma_pago,
                     o.obligacion_id,o.naturaleza,u.total,o.monto_original,o.saldo_inicial,o.pago_periodo,o.ajuste_periodo,o.ajustado,o.saldo_cierre,
-                    CASE WHEN o.obligacion_id IS NULL THEN 'SALDO_PENDIENTE_CORROBORAR' ELSE 'SALDO_DOCUMENTADO_HISTORIA_PARCIAL' END estado,
+                    CASE WHEN o.obligacion_id IS NULL AND cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL
+                             AND u.estado_sat<>'CANCELADO' THEN 'PUE_DECLARADO_SIN_EVIDENCIA'
+                         WHEN o.obligacion_id IS NULL THEN 'SALDO_PENDIENTE_CORROBORAR'
+                         ELSE 'SALDO_DOCUMENTADO_HISTORIA_PARCIAL' END estado,
+                    CASE WHEN o.obligacion_id IS NOT NULL AND o.saldo_cierre<=0 THEN 'PAGADO'
+                         WHEN o.obligacion_id IS NOT NULL AND o.pago_periodo>0 THEN 'PARCIALMENTE'
+                         WHEN o.obligacion_id IS NULL AND cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL
+                              AND u.estado_sat<>'CANCELADO' THEN 'PAGADO_SEGUN_CFDI_PUE'
+                         ELSE 'POR_PAGAR' END estado_operativo,
+                    CASE WHEN o.obligacion_id IS NOT NULL THEN o.saldo_cierre
+                         WHEN cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL
+                              AND u.estado_sat<>'CANCELADO' THEN 0 END saldo_operativo,
                     u.naturaleza,u.categoria,o.moneda moneda_obligacion,o.pagos_sin_confirmar,
                     COALESCE(rs.rep_detectados,0) rep_detectados,
                     COALESCE(rs.rep_con_estado_vigente,0) rep_aplicables,
                     CASE WHEN rs.rep_con_estado_vigente>0 THEN rs.importe_rep_sugerido END rep_pendiente_obligacion
-                FROM activos u LEFT JOIN obligaciones o ON o.documento_id=u.documento_id
+                FROM activos u JOIN cfdi cf ON cf.documento_id=u.documento_id
+                LEFT JOIN obligaciones o ON o.documento_id=u.documento_id
                 LEFT JOIN rep_sugerencias rs ON rs.documento_id=u.documento_id
-                WHERE u.fecha_emision<:hasta AND u.tipo='I'
-                """+FiscalSql.filtros(f,"u")+" ORDER BY u.rfc_tercero,u.fecha_emision,u.documento_id,o.obligacion_id";
-            return ImpuestosService.tabla(em,sql,f,pagina,List.of("Documento","UUID","Tercero ID","RFC","Tercero","Sentido","Tipo","Moneda CFDI","SAT","Obligación ID","Naturaleza financiera","Total documental","Obligación original","Saldo inicial documentado","Pagos/cobros del periodo","Ajustes del periodo","Importe ajustado","Saldo al corte documentado","Estado del saldo","Naturaleza general","Categoría general","Moneda obligación","Pagos REP excluidos por estado / archivado","REP sin aplicar","REP elegibles por SAT","Importe REP sugerido (moneda factura)"),"Los REP se detectan mediante UUID y se muestran aunque no exista obligación; NO reducen saldos sin confirmación. Elegibles: último SAT guardado VIGENTE en factura y REP, moneda y equivalencia coherentes. Pulse Aplicar REP para conciliar sin capturar UUID. Estados desconocidos y ajustes requieren revisión.");
+                WHERE u.fecha_emision>=:desde AND u.fecha_emision<:hasta AND u.tipo='I'
+                """+FiscalSql.filtros(f,"u")+" ORDER BY u.fecha_emision DESC,u.documento_id DESC,o.obligacion_id";
+            return ImpuestosService.tabla(em,sql,f,pagina,List.of("Documento","UUID","Fecha emisión","Tercero ID","RFC","Tercero","Sentido","Tipo","Moneda CFDI","SAT","Método pago","Forma pago","Obligación ID","Naturaleza financiera","Total documental","Obligación original","Saldo inicial documentado","Pagos/cobros del periodo","Ajustes del periodo","Importe ajustado","Saldo al corte documentado","Estado del saldo","Estado de pago","Saldo operativo","Naturaleza general","Categoría general","Moneda obligación","Pagos REP excluidos por estado / archivado","REP sin aplicar","REP listos para rastreo","Importe REP sugerido (moneda factura)"),"Filtro de emisión inclusivo; REP de otros periodos se rastrean globalmente con el botón masivo. PUE declarado es indicio documental de cobro, NO movimiento registrado ni acreditamiento. REP con SAT SIN_CONSULTA pueden aplicarse administrativamente con advertencia, no se confunden con vigencia confirmada. Orden inicial por emisión descendente.");
         });
     }
 }
