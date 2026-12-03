@@ -412,7 +412,24 @@ public class PanelResumenFiscal extends JPanel {
 							"Por pagar","Pagado","Parcialmente pagado"
 						});
 						destino.getColumnModel().getColumn(c).setCellEditor(new DefaultCellEditor(opciones));
-						destino.getColumnModel().getColumn(c).setPreferredWidth(165);
+						destino.getColumnModel().getColumn(c).setCellRenderer(new javax.swing.table.DefaultTableCellRenderer(){
+							private static final long serialVersionUID=1L;
+							@Override protected void setValue(Object valor){
+								String estadoPago=valor==null?"":valor.toString();
+								String visible=switch(estadoPago){
+									case "PAGADO" -> "Pagado";
+									case "POR_PAGAR" -> "Por pagar";
+									case "PARCIALMENTE" -> "Parcialmente pagado";
+									case "PAGADO_SEGUN_CFDI_PUE" -> "Pagado según CFDI (PUE)";
+									case "CUBIERTO_CON_AJUSTES" -> "Cubierto con ajustes";
+									case "PARCIALMENTE_CON_AJUSTES" -> "Parcial y ajustado";
+									case "AJUSTADO_PARCIAL" -> "Ajustado parcialmente";
+									default -> estadoPago;
+								};
+								super.setValue(visible);
+							}
+						});
+						destino.getColumnModel().getColumn(c).setPreferredWidth(185);
 						break;
 					}
 				// El sorter trabaja con Timestamp (tipo real), no con cadenas de fecha.
