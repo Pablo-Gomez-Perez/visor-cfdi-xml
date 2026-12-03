@@ -402,7 +402,7 @@ class MvpFiscalServiceIT {
                     pago(7, 12, "10", "Cancelada-rechazada", null)));
             assertThrows(SecurityException.class, () -> financiera.ajustar(actor, a, PUE, PRIVADA,
                     LocalDate.of(2026, 7, 24), "OTRO", decimal("1"), "Soporte ajeno rechazado"));
-            var saldoJunio = resumen.consultar(actor, junio, Seccion.FINANCIERO, 0);
+            var saldoJunio = resumen.consultar(actor, periodoDocumento(junio,FACTURA), Seccion.FINANCIERO, 0);
             var saldoJulio = resumen.consultar(actor, periodoDocumento(julio,FACTURA), Seccion.FINANCIERO, 0);
             assertFalse(resumen.consultar(actor, julio, Seccion.FINANCIERO, 0).filas().stream().anyMatch(
                 f -> f.get(0) instanceof Number n && n.longValue()==FACTURA));
