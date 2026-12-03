@@ -588,7 +588,22 @@ public class PanelResumenFiscal extends JPanel {
 					sugerencia.fecha().atTime(12,0)),id->consultar(aplicado,pagina));
 			});
 		}else if("Por pagar".equals(accion)){
-			estado.setText("Para corregir un pago existente, use Evidencia / ajuste → Historial → Revertir pago manual.");
+			EvidenciaFinancieraService backend=financiero;
+			Long actor=sesion.id();long titularId=aplicado.titular();
+			ejecutar(()->backend.sugerirPagoTotal(actor,titularId,documento),sugerencia->{
+				if(!"PUE".equals(sugerencia.metodoPago())||sugerencia.formaPago().isBlank()){
+					estado.setText("Operación PPD o sin forma de pago: ya figura como pendiente. Para revertir un pago aplicado utilice el historial.");
+					return;
+				}
+				String motivo=JOptionPane.showInputDialog(this,
+					"El CFDI declara pago en una exhibición (PUE) con forma "+sugerencia.formaPago()
+					+".\nSi NO fue pagado, indique el motivo de la excepción:",
+					"Corregir estado de pago declarado",JOptionPane.QUESTION_MESSAGE);
+				if(motivo==null)return;
+				if(motivo.isBlank()){estado.setText("Se requiere motivo de la excepción PUE");return;}
+				ejecutar(()->{backend.marcarPorPagar(actor,titularId,documento,motivo);return true;},
+					ok->consultar(aplicado,pagina));
+			});
 		}
 	}
 
