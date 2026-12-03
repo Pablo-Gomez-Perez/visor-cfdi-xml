@@ -236,6 +236,9 @@ public class PanelResumenFiscal extends JPanel {
 				@Override
 				public void mouseClicked(java.awt.event.MouseEvent e) {
 					if (e.getClickCount() == 2) {
+						int columna=t.columnAtPoint(e.getPoint());
+						if(seccion()==Seccion.FINANCIERO && columna>=0
+							&& "Estado de pago".equals(t.getColumnName(columna)))return;
 						if (documentoSeleccionado(false) > 0)
 							abrirDetalle();
 						else
