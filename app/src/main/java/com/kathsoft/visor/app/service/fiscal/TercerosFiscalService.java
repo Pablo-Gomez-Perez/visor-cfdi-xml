@@ -20,7 +20,7 @@ public final class TercerosFiscalService {
               JOIN pago_fiscal_documento pd ON pd.id=mc.pago_fiscal_documento_id JOIN pago_fiscal pf ON pf.id=pd.pago_fiscal_id
               LEFT JOIN contribuyente_documento cd ON cd.documento_id=pf.documento_id AND cd.contribuyente_id=:t
               WHERE mc.movimiento_pago_id=m.id AND (cd.documento_id IS NULL OR cd.archivado_en IS NOT NULL OR
-                COALESCE((SELECT s.estado FROM consulta_estado_sat s WHERE s.documento_id=pf.documento_id ORDER BY s.fecha_consulta DESC,s.id DESC LIMIT 1),'SIN_CONSULTA')<>'VIGENTE')
+                COALESCE((SELECT s.estado FROM consulta_estado_sat s WHERE s.documento_id=pf.documento_id ORDER BY s.fecha_consulta DESC,s.id DESC LIMIT 1),'SIN_CONSULTA') NOT IN ('VIGENTE','SIN_CONSULTA'))
             ) THEN 1 ELSE 0 END evidencia_disponible
           FROM aplicacion_pago a JOIN movimiento_pago m ON m.id=a.movimiento_pago_id
           JOIN obligacion o ON o.id=a.obligacion_id AND o.contribuyente_id=m.contribuyente_id
