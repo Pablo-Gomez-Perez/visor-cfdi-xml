@@ -723,6 +723,14 @@ class MvpFiscalServiceIT {
             igual("0",filaPue.get(columna(financieroPue,"Saldo operativo")));
             assertEquals("01",filaPue.get(columna(financieroPue,"Forma pago")));
             assertTrue(financiera.historial(actor,a,1310).isEmpty());
+            financiera.marcarPorPagar(actor,a,1310,"El CFDI se emitió erróneamente como PUE; contraparte confirma saldo pendiente");
+            var correccionPue=resumen.consultar(actor,periodoDocumento(julio,1310),Seccion.FINANCIERO,0);
+            var filaCorregida=documento(correccionPue,"Documento",1310);
+            assertEquals("POR_PAGAR",filaCorregida.get(columna(correccionPue,"Estado de pago")));
+            igual("116",filaCorregida.get(columna(correccionPue,"Saldo operativo")));
+            assertNull(filaCorregida.get(columna(correccionPue,"Saldo al corte documentado")));
+            assertThrows(SecurityException.class,
+                ()->financiera.marcarPorPagar(lector,a,1310,"Lector sin permiso"));
 
             // Pago total manual: conserva fecha de emisión sugerida y permite revertir
             // por un evento compensatorio, sin eliminar el asiento/aplicación original.
