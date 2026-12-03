@@ -430,7 +430,7 @@ public final class EvidenciaFinancieraService {
             Object[] campos=(Object[])em.createNativeQuery("""
                 SELECT metodo_pago,forma_pago FROM cfdi WHERE documento_id=:d
                 """).setParameter("d",documento).getSingleResult();
-            if(!"PUE".equals(campos[0])||campos[1]==null)
+            if(!"PUE".equals(campos[0])||campos[1]==null||"99".equals(campos[1]))
                 throw new IllegalArgumentException("La operación ya debe figurar como por pagar; no existe PUE con forma de pago");
             List<?> obligacion=em.createNativeQuery("""
                 SELECT id FROM obligacion WHERE contribuyente_id=:t AND documento_id=:d FOR UPDATE
