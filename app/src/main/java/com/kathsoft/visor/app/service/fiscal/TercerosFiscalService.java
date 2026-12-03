@@ -105,13 +105,13 @@ public final class TercerosFiscalService {
                          WHEN o.obligacion_id IS NOT NULL AND o.ajustado<o.monto_original THEN 'AJUSTADO_PARCIAL'
                          WHEN o.obligacion_id IS NOT NULL AND o.ajustado>o.saldo_cierre THEN 'PARCIALMENTE'
                          WHEN o.obligacion_id IS NULL AND ev.estado='POR_PAGAR' THEN 'POR_PAGAR'
-                         WHEN o.obligacion_id IS NULL AND cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL
-                              AND u.estado_sat<>'CANCELADO' THEN 'PAGADO_SEGUN_CFDI_PUE'
+                         WHEN o.obligacion_id IS NULL AND cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL AND cf.forma_pago<>'99'
+                              AND u.estado_sat IN ('VIGENTE','SIN_CONSULTA') THEN 'PAGADO_SEGUN_CFDI_PUE'
                          ELSE 'POR_PAGAR' END estado_operativo,
                     CASE WHEN o.obligacion_id IS NOT NULL THEN o.saldo_cierre
                          WHEN ev.estado='POR_PAGAR' THEN u.total
-                         WHEN cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL
-                              AND u.estado_sat<>'CANCELADO' THEN 0 END saldo_operativo,
+                         WHEN cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL AND cf.forma_pago<>'99'
+                              AND u.estado_sat IN ('VIGENTE','SIN_CONSULTA') THEN 0 END saldo_operativo,
                     COALESCE(rs.rep_detectados,0) rep_detectados,
                     COALESCE(rs.rep_con_estado_vigente,0) rep_aplicables,
                     CASE WHEN rs.rep_con_estado_vigente>0 THEN rs.importe_rep_sugerido END rep_pendiente_obligacion,
@@ -119,8 +119,8 @@ public final class TercerosFiscalService {
                     cf.metodo_pago,cf.forma_pago,o.obligacion_id,o.naturaleza,u.total,o.monto_original,
                     o.saldo_inicial,o.pago_periodo,o.ajuste_periodo,o.ajustado,o.saldo_cierre,
                     CASE WHEN o.obligacion_id IS NULL AND ev.estado='POR_PAGAR' THEN 'PUE_DECLARADO_RECHAZADO_POR_USUARIO'
-                         WHEN o.obligacion_id IS NULL AND cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL
-                             AND u.estado_sat<>'CANCELADO' THEN 'PUE_DECLARADO_SIN_EVIDENCIA'
+                         WHEN o.obligacion_id IS NULL AND cf.metodo_pago='PUE' AND cf.forma_pago IS NOT NULL AND cf.forma_pago<>'99'
+                             AND u.estado_sat IN ('VIGENTE','SIN_CONSULTA') THEN 'PUE_DECLARADO_SIN_EVIDENCIA'
                          WHEN o.obligacion_id IS NULL THEN 'SALDO_PENDIENTE_CORROBORAR'
                          ELSE 'SALDO_DOCUMENTADO_HISTORIA_PARCIAL' END estado,
                     u.naturaleza,u.categoria,o.moneda moneda_obligacion,o.pagos_sin_confirmar
