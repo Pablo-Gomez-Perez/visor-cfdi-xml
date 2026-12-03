@@ -628,7 +628,8 @@ public class PanelResumenFiscal extends JPanel {
 					estado.setText("No se pudo preparar la captura de fecha: "+ex.getMessage());
 					return;
 				}
-				java.time.format.DateTimeFormatter formato=java.time.format.DateTimeFormatter.ofPattern("dd-MM-uuuu");
+				java.time.format.DateTimeFormatter formato=java.time.format.DateTimeFormatter.ofPattern("dd-MM-uuuu")
+					.withResolverStyle(java.time.format.ResolverStyle.STRICT);
 				fechaEfectiva.setText(sugerencia.fecha().format(formato));
 				int confirmar=JOptionPane.showConfirmDialog(this,new Object[]{
 					"Saldo a pagar/cobrar: "+sugerencia.pendiente()+" "+sugerencia.moneda(),
