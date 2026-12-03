@@ -40,7 +40,7 @@ public class PanelResumenFiscal extends JPanel {
 	private JScrollPane scrollGenerales, scrollIngresos, scrollEgresos, scrollIva, scrollIeps, scrollRetenciones,
 			scrollTerceros, scrollFinanciero, scrollIncidencias, scrollOrigenes, scrollImpuestos, scrollGlobales,
 			scrollImpuestosPago, scrollTotales, scrollConciliacion;
-	private JButton buscar, anterior, siguiente, verDetalle, origenes, evidencia, aplicarRep, exportar;
+	private JButton buscar, anterior, siguiente, verDetalle, origenes, evidencia, aplicarRep, rastrearRep, exportar;
 	private JLabel lblTitular, lblPeriodo, lblAnio, lblMes, lblDesde, lblHasta, lblRfc, lblMoneda, lblNaturaleza,
 			lblSentido, lblSat, estado, advertencia;
 	private JComboBox<Titular> titular;
@@ -70,16 +70,23 @@ public class PanelResumenFiscal extends JPanel {
 		origenes = new JButton("Orígenes");
 		evidencia = new JButton("Evidencia / ajuste");
 		aplicarRep = new JButton("Aplicar REP");
+		rastrearRep = new JButton("Rastrear y aplicar REP");
+		rastrearRep.setToolTipText("Cruza todos los REP importados con facturas del contribuyente, incluso de años anteriores.");
 		aplicarRep.setToolTipText("Financiero: identificar un REP disponible y confirmar su aplicación sin escribir el UUID.");
 		exportar = new JButton("CSV completo");
 		GroupLayout a = new GroupLayout(acciones);
 		acciones.setLayout(a);
 		a.setAutoCreateGaps(true);
-		a.setHorizontalGroup(a.createSequentialGroup().addComponent(anterior).addComponent(siguiente)
-				.addComponent(origenes).addComponent(verDetalle).addComponent(evidencia).addComponent(aplicarRep).addComponent(exportar));
-		a.setVerticalGroup(a.createParallelGroup(GroupLayout.Alignment.BASELINE).addComponent(anterior)
-				.addComponent(siguiente).addComponent(origenes).addComponent(verDetalle).addComponent(evidencia)
-				.addComponent(aplicarRep).addComponent(exportar));
+		a.setHorizontalGroup(a.createParallelGroup()
+				.addGroup(a.createSequentialGroup().addComponent(anterior).addComponent(siguiente)
+						.addComponent(origenes).addComponent(verDetalle).addComponent(exportar))
+				.addGroup(a.createSequentialGroup().addComponent(evidencia).addComponent(aplicarRep)
+						.addComponent(rastrearRep)));
+		a.setVerticalGroup(a.createSequentialGroup()
+				.addGroup(a.createParallelGroup(GroupLayout.Alignment.BASELINE).addComponent(anterior)
+						.addComponent(siguiente).addComponent(origenes).addComponent(verDetalle).addComponent(exportar))
+				.addGroup(a.createParallelGroup(GroupLayout.Alignment.BASELINE).addComponent(evidencia)
+						.addComponent(aplicarRep).addComponent(rastrearRep)));
 		tablaGenerales = new JTable();
 		tablaIngresos = new JTable();
 		tablaEgresos = new JTable();
@@ -247,6 +254,7 @@ public class PanelResumenFiscal extends JPanel {
 		verDetalle.addActionListener(e -> abrirDetalle());
 		evidencia.addActionListener(e -> abrirEvidencia());
 		aplicarRep.addActionListener(e -> aplicarRepDetectado());
+		rastrearRep.addActionListener(e -> rastrearRepTodos());
 		exportar.addActionListener(e -> exportar());
 		pestanas.addChangeListener(e -> {
 			if (!cargando && aplicado != null && !ocupado)
@@ -375,7 +383,17 @@ public class PanelResumenFiscal extends JPanel {
 			DefaultTableModel modelo = new DefaultTableModel(r.columnas().toArray(), 0) {
 				@Override
 				public boolean isCellEditable(int row, int col) {
-					return false;
+					return seleccion==Seccion.FINANCIERO && "Estado de pago".equals(getColumnName(col));
+				}
+				@Override
+				public void setValueAt(Object valor,int fila,int col){
+					if(seleccion==Seccion.FINANCIERO && "Estado de pago".equals(getColumnName(col))){
+						Object documento=getValueAt(fila,0);
+						if(documento instanceof Number n)
+							SwingUtilities.invokeLater(()->cambiarEstadoPago(n.longValue(),String.valueOf(valor)));
+						return;
+					}
+					super.setValueAt(valor,fila,col);
 				}
 			};
 			for (List<Object> fila : r.filas())
@@ -383,6 +401,19 @@ public class PanelResumenFiscal extends JPanel {
 			destino.setModel(modelo);
 			for (int c = 0; c < destino.getColumnCount(); c++)
 				destino.getColumnModel().getColumn(c).setPreferredWidth(135);
+			if(seleccion==Seccion.FINANCIERO){
+				for(int c=0;c<destino.getColumnCount();c++)
+					if("Estado de pago".equals(destino.getColumnName(c))){
+						JComboBox<String> opciones=new JComboBox<>(new String[] {
+							"Por pagar","Pagado","Parcialmente pagado"
+						});
+						destino.getColumnModel().getColumn(c).setCellEditor(new DefaultCellEditor(opciones));
+						destino.getColumnModel().getColumn(c).setPreferredWidth(165);
+						break;
+					}
+				// El sorter trabaja con Timestamp (tipo real), no con cadenas de fecha.
+				destino.setAutoCreateRowSorter(true);
+			}
 			advertencia.setText(r.aviso());
 			advertencia.setToolTipText(r.aviso());
 			estado.setText("Página " + (p + 1) + " · " + r.filas().size() + " filas · " + f.desde() + " / " + f.hasta()
@@ -411,7 +442,9 @@ public class PanelResumenFiscal extends JPanel {
 				&& permisos.contains(Permisos.FISCAL_REGISTRAR_EVIDENCIA));
 		aplicarRep.setEnabled(libre && seccion()==Seccion.FINANCIERO && documentoSeleccionado(true)>0
 				&& financiero!=null && permisos.contains(Permisos.FISCAL_REGISTRAR_EVIDENCIA)
-				&& valorSeleccionado("REP elegibles por SAT")>0);
+				&& valorSeleccionado("REP listos para rastreo")>0);
+		rastrearRep.setEnabled(libre && seccion()==Seccion.FINANCIERO && aplicado!=null
+				&& financiero!=null && permisos.contains(Permisos.FISCAL_REGISTRAR_EVIDENCIA));
 	}
 
 	/** Lee un contador de la fila actualmente seleccionada sin depender de su orden visual. */
@@ -457,11 +490,7 @@ public class PanelResumenFiscal extends JPanel {
 	private void abrirEvidencia() {
 		if (!evidencia.isEnabled())
 			return;
-		var d = new Fr_DatosEvidencia();
-		d.configurar(financiero, sesion.id(), aplicado.titular(), documentoSeleccionado(true));
-		d.setLocationRelativeTo(this);
-		d.setVisible(true);
-		consultar(aplicado, pagina);
+		abrirEvidenciaDocumento(documentoSeleccionado(true));
 	}
 
 	/**
@@ -497,6 +526,77 @@ public class PanelResumenFiscal extends JPanel {
 					consultar(aplicado,pagina);
 				});
 		});
+	}
+
+	/**
+	 * Ejecuta el rastreo de todos los ejercicios en SwingWorker. No requiere
+	 * seleccionar una factura ni presupone que el filtro mensual incluya
+	 * la fecha de emisión del REP.
+	 */
+	private void rastrearRepTodos(){
+		if(!rastrearRep.isEnabled())return;
+		int confirmar=JOptionPane.showConfirmDialog(this,
+			"Se analizarán TODOS los REP del contribuyente, incluidos ejercicios anteriores.\n"
+			+"Los comprobantes conciliables se aplicarán a sus facturas; los demás se omitirán y reportarán.\n"
+			+"Los movimientos quedarán auditados. ¿Ejecutar rastreo masivo?",
+			"Rastrear y aplicar REP",JOptionPane.YES_NO_OPTION,JOptionPane.WARNING_MESSAGE);
+		if(confirmar!=JOptionPane.YES_OPTION)return;
+		long titularId=aplicado.titular();
+		Long actor=sesion.id();
+		EvidenciaFinancieraService backend=financiero;
+		ejecutar(()->backend.rastrearYAplicarRep(actor,titularId),resultado->{
+			StringBuilder resumen=new StringBuilder("REP detectados: "+resultado.detectados()
+				+"\nAplicados: "+resultado.aplicados()+"\nOmitidos: "+resultado.omitidos());
+			if(!resultado.incidencias().isEmpty()){
+				resumen.append("\n\nPrimeras incidencias:\n");
+				for(String linea:resultado.incidencias())resumen.append(linea).append('\n');
+			}
+			JTextArea detalle=new JTextArea(resumen.toString(),16,65);
+			detalle.setEditable(false);
+			JOptionPane.showMessageDialog(this,new JScrollPane(detalle),
+				"Resultado de rastreo REP",JOptionPane.INFORMATION_MESSAGE);
+			consultar(aplicado,0);
+		});
+	}
+
+	/** Cambios en línea: el modelo no confirma estado antes de persistir. */
+	private void cambiarEstadoPago(long documento,String accion){
+		if(!autorizado()||ocupado||financiero==null||aplicado==null
+				||!permisos.contains(Permisos.FISCAL_REGISTRAR_EVIDENCIA))return;
+		if("Parcialmente pagado".equals(accion)){
+			abrirEvidenciaDocumento(documento);
+		}else if("Pagado".equals(accion)){
+			EvidenciaFinancieraService backend=financiero;
+			Long actor=sesion.id();long titularId=aplicado.titular();
+			ejecutar(()->backend.sugerirPagoTotal(actor,titularId,documento),sugerencia->{
+				if(sugerencia.pendiente().signum()<=0){
+					estado.setText("La factura no presenta saldo pendiente registrado");
+					return;
+				}
+				String metodo=sugerencia.metodoPago().isBlank()?"Sin método":sugerencia.metodoPago();
+				int confirmar=JOptionPane.showConfirmDialog(this,
+					"Confirmar que se pagó/cobró el saldo completo: "+sugerencia.pendiente()
+					+" "+sugerencia.moneda()+"\nFecha propuesta: "+sugerencia.fecha()
+					+"\nMétodo del CFDI: "+metodo+"\n"
+					+"Esta aplicación es una confirmación administrativa, no una validación bancaria.",
+					"Marcar como pagado",JOptionPane.YES_NO_OPTION,JOptionPane.QUESTION_MESSAGE);
+				if(confirmar!=JOptionPane.YES_OPTION)return;
+				ejecutar(()->backend.liquidarTotal(actor,titularId,documento,
+					sugerencia.fecha().atTime(12,0)),id->consultar(aplicado,pagina));
+			});
+		}else if("Por pagar".equals(accion)){
+			estado.setText("Para corregir un pago existente, use Evidencia / ajuste → Historial → Revertir pago manual.");
+		}
+	}
+
+	/** Permite registrar una parcialidad desde la propia fila financiera. */
+	private void abrirEvidenciaDocumento(long documento){
+		if(financiero==null||sesion==null||ocupado||documento<=0)return;
+		var d=new Fr_DatosEvidencia();
+		d.configurar(financiero,sesion.id(),aplicado.titular(),documento);
+		d.setLocationRelativeTo(this);
+		d.setVisible(true);
+		consultar(aplicado,pagina);
 	}
 
 	private Frame owner() {
