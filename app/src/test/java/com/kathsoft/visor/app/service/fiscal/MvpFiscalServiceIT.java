@@ -89,6 +89,12 @@ class MvpFiscalServiceIT {
                 .findFirst().orElseThrow(() -> new AssertionError("Falta documento " + id + " en " + tabla.columnas()));
     }
 
+    /** Permite inspeccionar una factura de periodo anterior sin listar el ejercicio completo. */
+    private static FiltroFiscal periodoDocumento(FiltroFiscal base,long documento){
+        return new FiltroFiscal(base.titular(),base.desde(),base.hasta(),
+            "","","",0,"","","",documento,"","","",null);
+    }
+
     private static FiltroFiscal mes(long titular, int mes) {
         LocalDate inicio = LocalDate.of(2026, mes, 1);
         return new FiltroFiscal(titular, inicio, inicio.withDayOfMonth(inicio.lengthOfMonth()));
@@ -397,19 +403,23 @@ class MvpFiscalServiceIT {
             assertThrows(SecurityException.class, () -> financiera.ajustar(actor, a, PUE, PRIVADA,
                     LocalDate.of(2026, 7, 24), "OTRO", decimal("1"), "Soporte ajeno rechazado"));
             var saldoJunio = resumen.consultar(actor, junio, Seccion.FINANCIERO, 0);
-            var saldoJulio = resumen.consultar(actor, julio, Seccion.FINANCIERO, 0);
+            var saldoJulio = resumen.consultar(actor, periodoDocumento(julio,FACTURA), Seccion.FINANCIERO, 0);
+            assertFalse(resumen.consultar(actor, julio, Seccion.FINANCIERO, 0).filas().stream().anyMatch(
+                f -> f.get(0) instanceof Number n && n.longValue()==FACTURA));
             var ppdJunio = documento(saldoJunio, "Documento", FACTURA);
             var ppdJulio = documento(saldoJulio, "Documento", FACTURA);
             igual("580", ppdJunio.get(columna(saldoJunio, "Saldo al corte documentado")));
             igual("580", ppdJulio.get(columna(saldoJulio, "Saldo inicial documentado")));
             igual("580", ppdJulio.get(columna(saldoJulio, "Pagos/cobros del periodo")));
             igual("0", ppdJulio.get(columna(saldoJulio, "Saldo al corte documentado")));
-            var pueJulio = documento(saldoJulio, "Documento", PUE);
-            igual("56", pueJulio.get(columna(saldoJulio, "Saldo inicial documentado")));
-            igual("20", pueJulio.get(columna(saldoJulio, "Pagos/cobros del periodo")));
-            igual("16", pueJulio.get(columna(saldoJulio, "Ajustes del periodo")));
-            igual("20", pueJulio.get(columna(saldoJulio, "Saldo al corte documentado")));
-            assertNull(documento(saldoJulio, "Documento", MIXTA).get(columna(saldoJulio, "Saldo al corte documentado")));
+            var saldoPueJulio = resumen.consultar(actor,periodoDocumento(julio,PUE),Seccion.FINANCIERO,0);
+            var pueJulio = documento(saldoPueJulio, "Documento", PUE);
+            igual("56", pueJulio.get(columna(saldoPueJulio, "Saldo inicial documentado")));
+            igual("20", pueJulio.get(columna(saldoPueJulio, "Pagos/cobros del periodo")));
+            igual("16", pueJulio.get(columna(saldoPueJulio, "Ajustes del periodo")));
+            igual("20", pueJulio.get(columna(saldoPueJulio, "Saldo al corte documentado")));
+            var saldoMixta = resumen.consultar(actor,periodoDocumento(julio,MIXTA),Seccion.FINANCIERO,0);
+            assertNull(documento(saldoMixta, "Documento", MIXTA).get(columna(saldoMixta, "Saldo al corte documentado")));
             var ivaTrasAplicar = resumen.consultar(actor, julio, Seccion.IVA, 0);
             igual("80", documento(ivaTrasAplicar, "Factura documento", FACTURA).get(columna(ivaTrasAplicar, "IVA realizadoDR")));
 
@@ -467,7 +477,7 @@ class MvpFiscalServiceIT {
                 return null;
             });
             for (long titular : new long[] { a, b }) {
-                var saldosCancelacion = resumen.consultar(actor, mes(titular, 7), Seccion.FINANCIERO, 0);
+                var saldosCancelacion = resumen.consultar(actor, periodoDocumento(mes(titular,7),FACTURA), Seccion.FINANCIERO, 0);
                 var facturaCancelacion = documento(saldosCancelacion, "Documento", FACTURA);
                 igual("580", facturaCancelacion.get(columna(saldosCancelacion, "Saldo inicial documentado")));
                 igual("0", facturaCancelacion.get(columna(saldosCancelacion, "Pagos/cobros del periodo")));
@@ -618,11 +628,11 @@ class MvpFiscalServiceIT {
                 return null;
             });
             // Nuevo flujo asistido: el REP se detecta ANTES de crear una obligación.
-            var antesRep = resumen.consultar(actor, julio, Seccion.FINANCIERO, 0);
+            var antesRep = resumen.consultar(actor, periodoDocumento(julio,1204), Seccion.FINANCIERO, 0);
             var filaSinAplicar = documento(antesRep, "Documento", 1204);
             assertNull(filaSinAplicar.get(columna(antesRep, "Saldo al corte documentado")));
             assertEquals(1L, ((Number)filaSinAplicar.get(columna(antesRep, "REP sin aplicar"))).longValue());
-            assertEquals(1L, ((Number)filaSinAplicar.get(columna(antesRep, "REP elegibles por SAT"))).longValue());
+            assertEquals(1L, ((Number)filaSinAplicar.get(columna(antesRep, "REP listos para rastreo"))).longValue());
             igual("116", filaSinAplicar.get(columna(antesRep, "Importe REP sugerido (moneda factura)")));
             assertEquals(1, financiera.referencias(actor,a,1204).stream().filter(
                 EvidenciaFinancieraService.ReferenciaRep::candidataAplicable).count());
@@ -637,7 +647,7 @@ class MvpFiscalServiceIT {
                 assertEquals(2L,((Number)em.createNativeQuery("SELECT COUNT(*) FROM movimiento_pago_complemento WHERE pago_fiscal_documento_id=22011").getSingleResult()).longValue());
                 return null;
             });
-            var despuesRep=resumen.consultar(actor,julio,Seccion.FINANCIERO,0);
+            var despuesRep=resumen.consultar(actor,periodoDocumento(julio,1204),Seccion.FINANCIERO,0);
             var filaAplicada=documento(despuesRep,"Documento",1204);
             igual("116",filaAplicada.get(columna(despuesRep,"Pagos/cobros del periodo")));
             igual("0",filaAplicada.get(columna(despuesRep,"Saldo al corte documentado")));
