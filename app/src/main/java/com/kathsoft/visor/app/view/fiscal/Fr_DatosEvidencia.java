@@ -3,6 +3,8 @@ package com.kathsoft.visor.app.view.fiscal;
 import com.kathsoft.visor.app.service.fiscal.EvidenciaFinancieraService;
 import com.kathsoft.visor.app.service.fiscal.EvidenciaFinancieraService.AplicacionRegistrada;
 import com.kathsoft.visor.app.service.fiscal.EvidenciaFinancieraService.ReferenciaRep;
+import com.kathsoft.visor.app.service.fiscal.EvidenciaFinancieraService.MovimientoHistorial;
+import com.kathsoft.visor.app.service.fiscal.EvidenciaFinancieraService.PagoTotalSugerido;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -21,6 +23,8 @@ public class Fr_DatosEvidencia extends JDialog {
 	private JComboBox<ReferenciaRep> rep;
 	private JCheckBox vincularRegistrado;
 	private JComboBox<AplicacionRegistrada> registrados;
+	private JComboBox<MovimientoHistorial> historial;
+	private JLabel lblHistorial;
 	private JComboBox<String> tipoAjuste;
 	private JFormattedTextField fechaPago, fechaAjuste;
 	private JTextField moneda, importePago, importeFactura, referencia, motivoPago, soporte, importeAjuste,
@@ -28,21 +32,22 @@ public class Fr_DatosEvidencia extends JDialog {
 	private JLabel lblFechaPago, lblMoneda, lblImportePago, lblImporteFactura, lblReferencia, lblMotivoPago, lblRep;
 	private JLabel lblRegistrado;
 	private JLabel lblFechaAjuste, lblTipoAjuste, lblSoporte, lblImporteAjuste, lblMotivoAjuste, estado;
-	private JButton guardar, cerrar;
+	private JButton guardar, cerrar, liquidar, revertir;
 	private EvidenciaFinancieraService servicio;
 	private Long actor;
 	private long titular, documento;
 	private boolean ocupado;
 	private int generacion;
 
-	private record Opciones(List<ReferenciaRep> referencias, List<AplicacionRegistrada> aplicaciones) {
+	private record Opciones(List<ReferenciaRep> referencias, List<AplicacionRegistrada> aplicaciones,
+			List<MovimientoHistorial> historial, PagoTotalSugerido sugerencia) {
 	}
 
 	/** Constructor visual público sin persistencia, archivos ni red. */
 	public Fr_DatosEvidencia() {
 		setTitle("Evidencia de cobro, pago o ajuste");
 		setModal(true);
-		setSize(650, 470);
+		setSize(780, 540);
 		setDefaultCloseOperation(DISPOSE_ON_CLOSE);
 		contenido = new JPanel();
 		setContentPane(contenido);
@@ -57,6 +62,13 @@ public class Fr_DatosEvidencia extends JDialog {
 				"Concilia un pago manual existente con un REP posterior; conserva movimiento y aplicación.");
 		lblRegistrado = new JLabel("Pago / cobro registrado");
 		registrados = new JComboBox<>();
+		lblHistorial = new JLabel("Historial de movimientos");
+		historial = new JComboBox<>();
+		historial.setToolTipText("Pagos manuales, conciliados con REP y revertidos. Seleccione para consultar el movimiento.");
+		liquidar = new JButton("Marcar pagado total");
+		liquidar.setToolTipText("Confirma el saldo completo usando como propuesta la fecha de la factura.");
+		revertir = new JButton("Revertir pago manual");
+		revertir.setToolTipText("Anula el efecto financiero de un pago manual sin borrarlo; conserva auditoría.");
 		registrados
 				.setToolTipText("Aplicaciones manuales de esta factura aún sin REP. Se muestran hasta 200 opciones.");
 		lblFechaPago = new JLabel("Fecha y hora del pago");
@@ -97,7 +109,11 @@ public class Fr_DatosEvidencia extends JDialog {
 		panelPago.setLayout(p);
 		p.setAutoCreateGaps(true);
 		p.setAutoCreateContainerGaps(true);
-		p.setHorizontalGroup(p.createParallelGroup().addComponent(vincularRegistrado).addGroup(p.createSequentialGroup()
+		p.setHorizontalGroup(p.createParallelGroup()
+				.addGroup(p.createSequentialGroup().addComponent(vincularRegistrado).addComponent(liquidar))
+				.addGroup(p.createSequentialGroup().addComponent(lblHistorial)
+						.addComponent(historial,0,220,Short.MAX_VALUE).addComponent(revertir))
+				.addGroup(p.createSequentialGroup()
 				.addGroup(p.createParallelGroup().addComponent(lblRegistrado).addComponent(lblRep)
 						.addComponent(lblFechaPago).addComponent(lblMoneda).addComponent(lblImportePago)
 						.addComponent(lblImporteFactura).addComponent(lblReferencia).addComponent(lblMotivoPago))
@@ -105,7 +121,10 @@ public class Fr_DatosEvidencia extends JDialog {
 						.addComponent(rep, 0, 260, Short.MAX_VALUE).addComponent(fechaPago).addComponent(moneda)
 						.addComponent(importePago).addComponent(importeFactura).addComponent(referencia)
 						.addComponent(motivoPago))));
-		p.setVerticalGroup(p.createSequentialGroup().addComponent(vincularRegistrado)
+		p.setVerticalGroup(p.createSequentialGroup()
+				.addGroup(p.createParallelGroup(GroupLayout.Alignment.BASELINE).addComponent(vincularRegistrado).addComponent(liquidar))
+				.addGroup(p.createParallelGroup(GroupLayout.Alignment.BASELINE).addComponent(lblHistorial)
+						.addComponent(historial).addComponent(revertir))
 				.addGroup(p.createParallelGroup(GroupLayout.Alignment.BASELINE).addComponent(lblRegistrado)
 						.addComponent(registrados))
 				.addGroup(p.createParallelGroup(GroupLayout.Alignment.BASELINE).addComponent(lblRep).addComponent(rep))
@@ -162,10 +181,15 @@ public class Fr_DatosEvidencia extends JDialog {
 			controles();
 		});
 		registrados.addActionListener(e -> {
-			if (vincularRegistrado.isSelected())
-				presentarRegistrado();
+			if (!ocupado && registrados.getSelectedItem()!=null) presentarRegistrado();
 			controles();
 		});
+		historial.addActionListener(e -> {
+			if (!ocupado && historial.getSelectedItem()!=null) presentarHistorial();
+			controles();
+		});
+		liquidar.addActionListener(e -> liquidar());
+		revertir.addActionListener(e -> revertir());
 		vincularRegistrado.addActionListener(e -> {
 			if (vincularRegistrado.isSelected())
 				presentarRegistrado();
@@ -189,13 +213,16 @@ public class Fr_DatosEvidencia extends JDialog {
 		int token = ++generacion;
 		rep.removeAllItems();
 		registrados.removeAllItems();
+		historial.removeAllItems();
 		vincularRegistrado.setSelected(false);
 		controles();
 		new SwingWorker<Opciones, Void>() {
 			@Override
 			protected Opciones doInBackground() {
 				return new Opciones(servicio.referencias(actor, titular, documento),
-						servicio.aplicacionesNoVinculadas(actor, titular, documento));
+						servicio.aplicacionesNoVinculadas(actor, titular, documento),
+						servicio.historial(actor,titular,documento),
+						servicio.sugerirPagoTotal(actor,titular,documento));
 			}
 
 			@Override
@@ -209,7 +236,18 @@ public class Fr_DatosEvidencia extends JDialog {
 						rep.addItem(r);
 					for (AplicacionRegistrada a : opciones.aplicaciones())
 						registrados.addItem(a);
+					for (MovimientoHistorial m : opciones.historial())
+						historial.addItem(m);
 					ocupado = false;
+					PagoTotalSugerido sugerencia=opciones.sugerencia();
+					fechaPago.setText(sugerencia.fecha().atTime(12,0).toString().replace('T',' '));
+					moneda.setText(sugerencia.moneda());
+					importePago.setText(sugerencia.pendiente().toPlainString());
+					importeFactura.setText(sugerencia.pendiente().toPlainString());
+					if(historial.getItemCount()>0)presentarHistorial();
+					estado.setText("Historial: "+opciones.historial().size()+" movimiento(s). Pendiente documentado: "
+						+sugerencia.pendiente()+" "+sugerencia.moneda()
+						+". Método "+sugerencia.metodoPago()+" / forma "+sugerencia.formaPago());
 					controles();
 				} catch (Exception e) {
 					estado.setText(causa(e));
@@ -242,11 +280,79 @@ public class Fr_DatosEvidencia extends JDialog {
 		}
 	}
 
+	private void presentarHistorial() {
+		MovimientoHistorial m=(MovimientoHistorial)historial.getSelectedItem();
+		if(m==null)return;
+		fechaPago.setText(m.fecha().toString().replace('T',' '));
+		moneda.setText(m.moneda());
+		importePago.setText(m.importe().toPlainString());
+		importeFactura.setText(m.aplicado().toPlainString());
+		referencia.setText(m.referencia()==null?"":m.referencia());
+	}
+
+	private void liquidar(){
+		if(!liquidar.isEnabled())return;
+		try{
+			LocalDateTime fecha=LocalDateTime.parse(fechaPago.getText().replace(' ','T'));
+			int aceptar=JOptionPane.showConfirmDialog(this,
+				"¿Confirma que el saldo de esta factura fue cubierto TOTALMENTE el "+fecha.toLocalDate()+"?\n"
+					+"Se registrará evidencia administrativa sin modificar el XML.\n"
+					+"No confirma automáticamente acreditamiento de IVA.",
+				"Confirmar pago total",JOptionPane.YES_NO_OPTION,JOptionPane.WARNING_MESSAGE);
+			if(aceptar!=JOptionPane.YES_OPTION)return;
+			EvidenciaFinancieraService backend=servicio;Long usuario=actor;
+			long contribuyente=titular,factura=documento;
+			int token=++generacion;ocupado=true;controles();
+			new SwingWorker<Long,Void>(){
+				@Override protected Long doInBackground(){
+					return backend.liquidarTotal(usuario,contribuyente,factura,fecha);
+				}
+				@Override protected void done(){
+					if(token!=generacion)return;
+					ocupado=false;
+					try{get();dispose();}
+					catch(Exception e){estado.setText(causa(e));}
+					controles();
+				}
+			}.execute();
+		}catch(RuntimeException e){estado.setText(e.getMessage());}
+	}
+
+	private void revertir(){
+		if(!revertir.isEnabled())return;
+		MovimientoHistorial m=(MovimientoHistorial)historial.getSelectedItem();
+		if(m==null||!m.admiteReversion())return;
+		String motivo=JOptionPane.showInputDialog(this,
+			"Indique el motivo de la reversión del pago manual "+m.id()+":",
+			"Reversión documentada",JOptionPane.QUESTION_MESSAGE);
+		if(motivo==null)return;
+		if(motivo.isBlank()){estado.setText("El motivo de reversión es obligatorio");return;}
+		EvidenciaFinancieraService backend=servicio;Long usuario=actor;
+		long contribuyente=titular,factura=documento;
+		int token=++generacion;ocupado=true;controles();
+		new SwingWorker<Void,Void>(){
+			@Override protected Void doInBackground(){
+				backend.revertirManual(usuario,contribuyente,factura,m.id(),motivo);
+				return null;
+			}
+			@Override protected void done(){
+				if(token!=generacion)return;
+				ocupado=false;
+				try{get();configurar(backend,usuario,contribuyente,factura);}
+				catch(Exception e){estado.setText(causa(e));controles();}
+			}
+		}.execute();
+	}
+
 	private void controles() {
 		boolean libre = servicio != null && !ocupado;
 		boolean vincular = vincularRegistrado.isSelected();
 		vincularRegistrado.setEnabled(libre && registrados.getItemCount() > 0);
-		registrados.setEnabled(libre && vincular);
+		registrados.setEnabled(libre && registrados.getItemCount()>0);
+		historial.setEnabled(libre && historial.getItemCount()>0);
+		MovimientoHistorial m=(MovimientoHistorial)historial.getSelectedItem();
+		revertir.setEnabled(libre && m!=null && m.admiteReversion());
+		liquidar.setEnabled(libre && pestanas.getSelectedIndex()==0);
 		rep.setEnabled(libre);
 		fechaPago.setEnabled(libre && !vincular);
 		moneda.setEnabled(libre && !vincular);
