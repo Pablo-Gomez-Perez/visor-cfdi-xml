@@ -244,7 +244,8 @@ public class Fr_DatosEvidencia extends JDialog {
 					moneda.setText(sugerencia.moneda());
 					importePago.setText(sugerencia.pendiente().toPlainString());
 					importeFactura.setText(sugerencia.pendiente().toPlainString());
-					if(historial.getItemCount()>0)presentarHistorial();
+					// El historial es visible en el combo, pero no reemplaza los importes
+					// propuestos para la siguiente parcialidad con los de un pago anterior.
 					estado.setText("Historial: "+opciones.historial().size()+" movimiento(s). Pendiente documentado: "
 						+sugerencia.pendiente()+" "+sugerencia.moneda()
 						+". Método "+sugerencia.metodoPago()+" / forma "+sugerencia.formaPago());
