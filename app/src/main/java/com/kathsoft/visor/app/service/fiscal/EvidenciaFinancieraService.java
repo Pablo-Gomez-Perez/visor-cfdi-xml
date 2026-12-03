@@ -31,13 +31,16 @@ public final class EvidenciaFinancieraService {
             String monedaFactura,BigDecimal importeFactura,String estadoRep,String estadoFactura) {
         /** Los datos SAT son los últimos guardados; no equivalen a consulta en línea. */
         public boolean candidataAplicable() {
-            return "VIGENTE".equals(estadoRep) && "VIGENTE".equals(estadoFactura)
+            return Set.of("VIGENTE","SIN_CONSULTA").contains(estadoRep)
+                    && Set.of("VIGENTE","SIN_CONSULTA").contains(estadoFactura)
                     && importePago != null && importePago.signum()>0
                     && importeFactura != null && importeFactura.signum()>0;
         }
         @Override public String toString(){
             return fecha+" · REP "+uuid+" · "+(importeFactura==null?"Sin importe":importeFactura.toPlainString())
-                    +" "+monedaFactura+" · "+(candidataAplicable()?"Vigente":"Revisar SAT/importes");
+                    +" "+monedaFactura+" · "+(candidataAplicable()
+                        ? ("VIGENTE".equals(estadoRep)&&"VIGENTE".equals(estadoFactura)?"Vigente en SAT registrado":"SAT sin consulta: aplicación administrativa")
+                        : "Revisar SAT/importes");
         }
     }
     /**
@@ -196,7 +199,7 @@ public final class EvidenciaFinancieraService {
                 JOIN pago_fiscal p ON p.id=pd.pago_fiscal_id JOIN documento_fiscal rep ON rep.id=p.documento_id
                 JOIN contribuyente_documento cd ON cd.documento_id=rep.id AND cd.contribuyente_id=:t AND cd.archivado_en IS NULL
                 JOIN contribuyente_documento df ON df.documento_id=d.id AND df.contribuyente_id=:t AND df.archivado_en IS NULL
-                WHERE d.id=:d AND NOT EXISTS(SELECT 1 FROM movimiento_pago_complemento m JOIN movimiento_pago mp ON mp.id=m.movimiento_pago_id WHERE m.pago_fiscal_documento_id=pd.id AND mp.contribuyente_id=:t)
+                WHERE cd.sentido=df.sentido AND cd.sentido IN ('RECIBIDO','EMITIDO') AND d.id=:d AND NOT EXISTS(SELECT 1 FROM movimiento_pago_complemento m JOIN movimiento_pago mp ON mp.id=m.movimiento_pago_id WHERE m.pago_fiscal_documento_id=pd.id AND mp.contribuyente_id=:t)
                 ORDER BY p.fecha_pago,p.id,pd.id
                 """).setParameter("t",titular).setParameter("d",documento).setMaxResults(200).getResultList();
             return filas.stream().map(r->{
@@ -222,7 +225,7 @@ public final class EvidenciaFinancieraService {
             .filter(x->x.id()==drId).findFirst()
             .orElseThrow(()->new IllegalArgumentException("El REP ya no está disponible; actualice Financiero"));
         if(!r.candidataAplicable())
-            throw new IllegalArgumentException("El REP y la factura deben tener estado SAT VIGENTE registrado e importes conciliables");
+            throw new IllegalArgumentException("REP no conciliable: estado SAT cancelado/no confirmado o importes y moneda insuficientes");
         List<AplicacionRegistrada> manuales=aplicacionesNoVinculadas(actor,titular,documento).stream()
             .filter(a->a.fecha().equals(r.fecha()) && a.moneda().equals(r.monedaPago())
                 && a.importePago().compareTo(r.importePago())==0
@@ -235,6 +238,79 @@ public final class EvidenciaFinancieraService {
         Pago pago=new Pago(r.fecha(),r.monedaPago(),r.importePago(),r.importeFactura(),
             "REP-DR-"+drId,motivo,drId);
         return registrarInterno(actor,titular,documento,pago,true);
+    }
+
+
+    /**
+     * Resumen de rastreo de todos los DR activos para un contribuyente, sin
+     * filtrar por la fecha de emisión de la factura o del REP.
+     *
+     * @param detectados DR relacionados con una factura importada de este titular
+     * @param aplicados DR aplicados a una obligación nueva o ya existente
+     * @param omitidos DR omitidos por validación, duplicidad o datos insuficientes
+     * @param incidencias primeras incidencias, limitadas para no saturar la interfaz
+     */
+    public record ResultadoRastreo(int detectados,int aplicados,int omitidos,List<String> incidencias) { }
+
+    /**
+     * Rastrear y aplicar REP a todas las facturas del titular en lotes de 200.
+     * Usa paginación por ID, no por OFFSET: cada aplicación modifica la lista
+     * pendiente y un OFFSET descartaría DR. Un error no cancela las demás
+     * aplicaciones; cada confirmación se ejecuta transaccionalmente y registra
+     * el usuario responsable. Nunca se presume IVA acreditable o causado.
+     */
+    public ResultadoRastreo rastrearYAplicarRep(Long actor,long titular){
+        jpa.consultar(em->{
+            AccesoFiscal.exigir(em,actor,titular,Permisos.FISCAL_CONSULTAR);
+            AccesoFiscal.exigir(em,actor,titular,Permisos.FISCAL_REGISTRAR_EVIDENCIA);
+            return true;
+        });
+        long cursor=0;
+        int detectados=0,aplicados=0,omitidos=0;
+        List<String> incidencias=new java.util.ArrayList<>();
+        while(true){
+            long desdeId=cursor;
+            @SuppressWarnings("unchecked")
+            List<Object[]> lote=jpa.consultar(em->{
+                AccesoFiscal.exigir(em,actor,titular,Permisos.FISCAL_CONSULTAR);
+                return em.createNativeQuery("""
+                    SELECT pd.id,f.id
+                    FROM pago_fiscal_documento pd
+                    JOIN pago_fiscal p ON p.id=pd.pago_fiscal_id
+                    JOIN documento_fiscal rep ON rep.id=p.documento_id
+                    JOIN cfdi cr ON cr.documento_id=rep.id AND cr.tipo='P'
+                    JOIN contribuyente_documento rp ON rp.documento_id=rep.id
+                      AND rp.contribuyente_id=:t AND rp.archivado_en IS NULL
+                    JOIN documento_fiscal f ON f.uuid=pd.uuid_documento
+                    JOIN cfdi c ON c.documento_id=f.id AND c.tipo='I'
+                    JOIN contribuyente_documento cd ON cd.documento_id=f.id
+                      AND cd.contribuyente_id=:t AND cd.archivado_en IS NULL
+                    WHERE pd.id>:cursor AND cd.sentido=rp.sentido
+                      AND cd.sentido IN ('RECIBIDO','EMITIDO')
+                      AND NOT EXISTS(
+                        SELECT 1 FROM movimiento_pago_complemento mc
+                        JOIN movimiento_pago m ON m.id=mc.movimiento_pago_id
+                        WHERE mc.pago_fiscal_documento_id=pd.id AND m.contribuyente_id=:t)
+                    ORDER BY pd.id LIMIT 200
+                    """).setParameter("t",titular).setParameter("cursor",desdeId).getResultList();
+            });
+            if(lote.isEmpty())break;
+            for(Object[] fila:lote){
+                long dr=n(fila[0]),factura=n(fila[1]);
+                cursor=dr;
+                detectados++;
+                try{
+                    confirmarRep(actor,titular,factura,dr);
+                    aplicados++;
+                }catch(RuntimeException ex){
+                    omitidos++;
+                    if(incidencias.size()<100)
+                        incidencias.add("Factura "+factura+" / DR "+dr+": "
+                            +(ex.getMessage()==null?ex.getClass().getSimpleName():ex.getMessage()));
+                }
+            }
+        }
+        return new ResultadoRastreo(detectados,aplicados,omitidos,List.copyOf(incidencias));
     }
 
     /** Resuelve el soporte por UUID dentro del alcance autorizado antes de aplicar el ajuste. */
@@ -275,13 +351,13 @@ public final class EvidenciaFinancieraService {
             if(pago.documentoRepRelacionado()!=null){
                 rep=reps.stream().filter(r->n(r[0])==pago.documentoRepRelacionado()).findFirst().orElseThrow(()->new IllegalArgumentException("DR no disponible para esta factura"));
                 if(requiereEstadoVigente){
-                    if(!"VIGENTE".equals(d.sat())) throw new IllegalArgumentException("Factura sin estado SAT VIGENTE confirmado");
+                    if(!Set.of("VIGENTE","SIN_CONSULTA").contains(d.sat())) throw new IllegalArgumentException("Factura con estado SAT incompatible para aplicación administrativa");
                     String repSat=(String)em.createNativeQuery("""
                         SELECT COALESCE((SELECT s.estado FROM consulta_estado_sat s WHERE s.documento_id=p.documento_id
                             ORDER BY s.fecha_consulta DESC,s.id DESC LIMIT 1),'SIN_CONSULTA')
                         FROM pago_fiscal_documento pd JOIN pago_fiscal p ON p.id=pd.pago_fiscal_id WHERE pd.id=:dr
                         """).setParameter("dr",pago.documentoRepRelacionado()).getSingleResult();
-                    if(!"VIGENTE".equals(repSat)) throw new IllegalArgumentException("REP sin estado SAT VIGENTE confirmado");
+                    if(!Set.of("VIGENTE","SIN_CONSULTA").contains(repSat)) throw new IllegalArgumentException("REP con estado SAT incompatible para aplicación administrativa");
                 }
                 if(!pago.moneda().equals(rep[2])||!d.moneda().equals(rep[3])||rep[5]==null||pago.importeFactura().compareTo((BigDecimal)rep[5])!=0||!pago.fecha().equals(fecha(rep[1])))throw new IllegalArgumentException("La evidencia no coincide con FechaPago, moneda o ImpPagado del DR");
                 BigDecimal eq=pago.moneda().equals(d.moneda())?BigDecimal.ONE:(BigDecimal)rep[6];
