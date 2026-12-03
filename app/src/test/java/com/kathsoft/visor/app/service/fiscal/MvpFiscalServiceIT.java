@@ -747,7 +747,7 @@ class MvpFiscalServiceIT {
             assertFalse(financiera.historial(actor,a,1311).get(0).admiteReversion());
             assertThrows(IllegalArgumentException.class,
                 ()->financiera.revertirManual(actor,a,1311,pagoManualTotal,"Segunda reversión"));
-            assertThrows(SecurityException.class,
+            assertThrows(IllegalArgumentException.class,
                 ()->financiera.revertirManual(actor,b,1311,pagoManualTotal,"Titular diferente"));
             var revertidoManual=resumen.consultar(actor,periodoDocumento(julio,1311),Seccion.FINANCIERO,0);
             igual("116",documento(revertidoManual,"Documento",1311).get(columna(revertidoManual,"Saldo al corte documentado")));
