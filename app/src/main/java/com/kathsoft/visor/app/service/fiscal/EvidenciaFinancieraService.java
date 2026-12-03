@@ -417,6 +417,39 @@ public final class EvidenciaFinancieraService {
         });
     }
 
+    /**
+     * Corrige con evento auditable el estado PUE declarado cuando el usuario
+     * conoce que la factura sigue por pagar. No inventa una reversión de pagos
+     * existentes ni cambia el método/forma de pago original del XML.
+     */
+    public void marcarPorPagar(Long actor,long titular,long documento,String motivo){
+        String razon=texto(motivo,600);
+        jpa.enTransaccion(em->{
+            acceso(em,actor,titular,documento);
+            Datos d=datos(em,titular,documento);
+            Object[] campos=(Object[])em.createNativeQuery("""
+                SELECT metodo_pago,forma_pago FROM cfdi WHERE documento_id=:d
+                """).setParameter("d",documento).getSingleResult();
+            if(!"PUE".equals(campos[0])||campos[1]==null)
+                throw new IllegalArgumentException("La operación ya debe figurar como por pagar; no existe PUE con forma de pago");
+            List<?> obligacion=em.createNativeQuery("""
+                SELECT id FROM obligacion WHERE contribuyente_id=:t AND documento_id=:d FOR UPDATE
+                """).setParameter("t",titular).setParameter("d",documento).getResultList();
+            if(!obligacion.isEmpty()){
+                BigDecimal saldo=saldoActual(em,n(obligacion.get(0)),d.total());
+                if(saldo.compareTo(d.total())!=0)
+                    throw new IllegalArgumentException("Existen pagos o ajustes aplicados: reviértalos desde el historial si fueron incorrectos");
+            }
+            em.createNativeQuery("""
+                INSERT INTO estado_pago_evento(contribuyente_id,documento_id,usuario_id,estado,motivo)
+                VALUES(:t,:d,:u,'POR_PAGAR',:motivo)
+                """).setParameter("t",titular).setParameter("d",documento)
+                    .setParameter("u",actor).setParameter("motivo",razon).executeUpdate();
+            auditar(em,actor,titular,documento,"CORREGIR_ESTADO_PUE",razon);
+            return null;
+        });
+    }
+
     /** Confirmación explícita de pago completo, con fecha sugerida de emisión. */
     public long liquidarTotal(Long actor,long titular,long documento,LocalDateTime fecha){
         Objects.requireNonNull(fecha);
