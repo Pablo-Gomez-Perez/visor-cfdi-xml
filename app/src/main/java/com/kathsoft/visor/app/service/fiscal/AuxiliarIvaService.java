@@ -117,6 +117,8 @@ public final class AuxiliarIvaService {
                   JOIN movimiento_pago m ON m.id=a.movimiento_pago_id AND m.contribuyente_id=:t
                   LEFT JOIN iva_original_manual io ON io.documento_id=fac.documento_id
                   WHERE m.origen='MANUAL' AND m.fecha_movimiento>=:desde AND m.fecha_movimiento<:hasta
+                    AND NOT EXISTS(SELECT 1 FROM reversion_aplicacion_pago rv
+                        WHERE rv.movimiento_pago_id=m.id AND rv.obligacion_id=o.id)
                     AND NOT EXISTS(SELECT 1 FROM movimiento_pago_complemento mc
                       JOIN movimiento_pago vinculado ON vinculado.id=mc.movimiento_pago_id
                       WHERE mc.movimiento_pago_id=m.id AND vinculado.contribuyente_id=:t)

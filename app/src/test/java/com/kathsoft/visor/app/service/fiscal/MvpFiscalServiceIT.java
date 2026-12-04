@@ -89,6 +89,12 @@ class MvpFiscalServiceIT {
                 .findFirst().orElseThrow(() -> new AssertionError("Falta documento " + id + " en " + tabla.columnas()));
     }
 
+    /** Permite inspeccionar una factura de periodo anterior sin listar el ejercicio completo. */
+    private static FiltroFiscal periodoDocumento(FiltroFiscal base,long documento){
+        return new FiltroFiscal(base.titular(),base.desde(),base.hasta(),
+            "","","",0,"","","",documento,"","","",null);
+    }
+
     private static FiltroFiscal mes(long titular, int mes) {
         LocalDate inicio = LocalDate.of(2026, mes, 1);
         return new FiltroFiscal(titular, inicio, inicio.withDayOfMonth(inicio.lengthOfMonth()));
@@ -396,20 +402,24 @@ class MvpFiscalServiceIT {
                     pago(7, 12, "10", "Cancelada-rechazada", null)));
             assertThrows(SecurityException.class, () -> financiera.ajustar(actor, a, PUE, PRIVADA,
                     LocalDate.of(2026, 7, 24), "OTRO", decimal("1"), "Soporte ajeno rechazado"));
-            var saldoJunio = resumen.consultar(actor, junio, Seccion.FINANCIERO, 0);
-            var saldoJulio = resumen.consultar(actor, julio, Seccion.FINANCIERO, 0);
+            var saldoJunio = resumen.consultar(actor, periodoDocumento(junio,FACTURA), Seccion.FINANCIERO, 0);
+            var saldoJulio = resumen.consultar(actor, periodoDocumento(julio,FACTURA), Seccion.FINANCIERO, 0);
+            assertFalse(resumen.consultar(actor, julio, Seccion.FINANCIERO, 0).filas().stream().anyMatch(
+                f -> f.get(0) instanceof Number n && n.longValue()==FACTURA));
             var ppdJunio = documento(saldoJunio, "Documento", FACTURA);
             var ppdJulio = documento(saldoJulio, "Documento", FACTURA);
             igual("580", ppdJunio.get(columna(saldoJunio, "Saldo al corte documentado")));
             igual("580", ppdJulio.get(columna(saldoJulio, "Saldo inicial documentado")));
             igual("580", ppdJulio.get(columna(saldoJulio, "Pagos/cobros del periodo")));
             igual("0", ppdJulio.get(columna(saldoJulio, "Saldo al corte documentado")));
-            var pueJulio = documento(saldoJulio, "Documento", PUE);
-            igual("56", pueJulio.get(columna(saldoJulio, "Saldo inicial documentado")));
-            igual("20", pueJulio.get(columna(saldoJulio, "Pagos/cobros del periodo")));
-            igual("16", pueJulio.get(columna(saldoJulio, "Ajustes del periodo")));
-            igual("20", pueJulio.get(columna(saldoJulio, "Saldo al corte documentado")));
-            assertNull(documento(saldoJulio, "Documento", MIXTA).get(columna(saldoJulio, "Saldo al corte documentado")));
+            var saldoPueJulio = resumen.consultar(actor,periodoDocumento(julio,PUE),Seccion.FINANCIERO,0);
+            var pueJulio = documento(saldoPueJulio, "Documento", PUE);
+            igual("56", pueJulio.get(columna(saldoPueJulio, "Saldo inicial documentado")));
+            igual("20", pueJulio.get(columna(saldoPueJulio, "Pagos/cobros del periodo")));
+            igual("16", pueJulio.get(columna(saldoPueJulio, "Ajustes del periodo")));
+            igual("20", pueJulio.get(columna(saldoPueJulio, "Saldo al corte documentado")));
+            var saldoMixta = resumen.consultar(actor,periodoDocumento(julio,MIXTA),Seccion.FINANCIERO,0);
+            assertNull(documento(saldoMixta, "Documento", MIXTA).get(columna(saldoMixta, "Saldo al corte documentado")));
             var ivaTrasAplicar = resumen.consultar(actor, julio, Seccion.IVA, 0);
             igual("80", documento(ivaTrasAplicar, "Factura documento", FACTURA).get(columna(ivaTrasAplicar, "IVA realizadoDR")));
 
@@ -467,12 +477,15 @@ class MvpFiscalServiceIT {
                 return null;
             });
             for (long titular : new long[] { a, b }) {
-                var saldosCancelacion = resumen.consultar(actor, mes(titular, 7), Seccion.FINANCIERO, 0);
+                var saldosCancelacion = resumen.consultar(actor, periodoDocumento(mes(titular,7),FACTURA), Seccion.FINANCIERO, 0);
                 var facturaCancelacion = documento(saldosCancelacion, "Documento", FACTURA);
                 igual("580", facturaCancelacion.get(columna(saldosCancelacion, "Saldo inicial documentado")));
                 igual("0", facturaCancelacion.get(columna(saldosCancelacion, "Pagos/cobros del periodo")));
                 igual("580", facturaCancelacion.get(columna(saldosCancelacion, "Saldo al corte documentado")));
                 igual("580", facturaCancelacion.get(columna(saldosCancelacion, "Pagos REP excluidos por estado / archivado")));
+                // El saldo disponible para nuevas aplicaciones coincide con Financiero:
+                // un REP cancelado no debe bloquear para siempre un pago de sustitución.
+                igual("580",financiera.sugerirPagoTotal(actor,titular,FACTURA).pendiente());
             }
             var ivaCancelacion = resumen.consultar(actor, julio, Seccion.IVA, 0);
             assertNull(documento(ivaCancelacion, "Factura documento", FACTURA).get(columna(ivaCancelacion, "IVA realizadoDR")));
@@ -617,6 +630,52 @@ class MvpFiscalServiceIT {
                         "100", "16", "1", null, "VIGENTE", "2.0");
                 return null;
             });
+            // Nuevo flujo asistido: el REP se detecta ANTES de crear una obligación.
+            var antesRep = resumen.consultar(actor, periodoDocumento(julio,1204), Seccion.FINANCIERO, 0);
+            var filaSinAplicar = documento(antesRep, "Documento", 1204);
+            assertNull(filaSinAplicar.get(columna(antesRep, "Saldo al corte documentado")));
+            assertEquals(1L, ((Number)filaSinAplicar.get(columna(antesRep, "REP sin aplicar"))).longValue());
+            assertEquals(1L, ((Number)filaSinAplicar.get(columna(antesRep, "REP listos para rastreo"))).longValue());
+            igual("116", filaSinAplicar.get(columna(antesRep, "Importe REP sugerido (moneda factura)")));
+            assertEquals(1, financiera.referencias(actor,a,1204).stream().filter(
+                EvidenciaFinancieraService.ReferenciaRep::candidataAplicable).count());
+            long confirmadoA=financiera.confirmarRep(actor,a,1204,22011);
+            long confirmadoB=financiera.confirmarRep(actor,b,1204,22011);
+            assertNotEquals(confirmadoA,confirmadoB);
+            assertThrows(IllegalArgumentException.class,()->financiera.confirmarRep(actor,a,1204,22011));
+            assertThrows(IllegalArgumentException.class,()->financiera.confirmarRep(actor,a,REP_CANCELADO,20101));
+            jpa.consultar(em->{
+                assertEquals(2L,((Number)em.createNativeQuery("SELECT COUNT(*) FROM movimiento_pago WHERE id IN (:a,:b) AND origen='COMPLEMENTO'")
+                    .setParameter("a",confirmadoA).setParameter("b",confirmadoB).getSingleResult()).longValue());
+                assertEquals(2L,((Number)em.createNativeQuery("SELECT COUNT(*) FROM movimiento_pago_complemento WHERE pago_fiscal_documento_id=22011").getSingleResult()).longValue());
+                return null;
+            });
+            var despuesRep=resumen.consultar(actor,periodoDocumento(julio,1204),Seccion.FINANCIERO,0);
+            var filaAplicada=documento(despuesRep,"Documento",1204);
+            igual("116",filaAplicada.get(columna(despuesRep,"Pagos/cobros del periodo")));
+            igual("0",filaAplicada.get(columna(despuesRep,"Saldo al corte documentado")));
+            assertEquals(0L,((Number)filaAplicada.get(columna(despuesRep,"REP sin aplicar"))).longValue());
+
+            // REP posterior a pago manual idéntico: reutilizar movimiento sin duplicar saldo.
+            jpa.enTransaccion(em->{
+                comprobante(em,a,b,1207,"I",7,3,"MXN","100","116","PPD","VIGENTE",true);
+                iva(em,1207,"100","16");
+                return null;
+            });
+            long manualSinRep=financiera.registrar(actor,a,1207,pago(7,4,"58","Banco-antes-del-REP-1207",null));
+            jpa.enTransaccion(em->{
+                rep(em,a,b,2207,1207,7,4,"MXN","MXN","58","58","116","58",1,"50","8","1",null,"VIGENTE","2.0");
+                return null;
+            });
+            assertEquals(manualSinRep,financiera.confirmarRep(actor,a,1207,22071));
+            jpa.consultar(em->{
+                assertEquals(1L,((Number)em.createNativeQuery("SELECT COUNT(*) FROM aplicacion_pago WHERE movimiento_pago_id=:m")
+                    .setParameter("m",manualSinRep).getSingleResult()).longValue());
+                assertEquals(1L,((Number)em.createNativeQuery("SELECT COUNT(*) FROM movimiento_pago_complemento WHERE movimiento_pago_id=:m")
+                    .setParameter("m",manualSinRep).getSingleResult()).longValue());
+                return null;
+            });
+
             var julioEjercicioAnterior = resumen.consultar(actor, julio, Seccion.IVA, 0);
             igual("16", documento(julioEjercicioAnterior, "Factura documento", 1204)
                     .get(columna(julioEjercicioAnterior, "IVA realizadoDR")));
@@ -645,6 +704,84 @@ class MvpFiscalServiceIT {
             } finally {
                 java.util.TimeZone.setDefault(zonaAnterior);
             }
+
+            // Integración de nuevo flujo: una factura PUE con forma 01 es PUE declarada,
+            // no un movimiento financiero inventado, ni saldo documentado cero.
+            jpa.enTransaccion(em->{
+                comprobante(em,a,b,1310,"I",7,2,"MXN","100","116","PUE","VIGENTE",true);
+                ejecutar(em,"UPDATE cfdi SET forma_pago='01' WHERE documento_id=1310");
+                comprobante(em,a,b,1311,"I",7,3,"MXN","100","116","PPD","VIGENTE",true);
+                comprobante(em,a,b,1312,"I",7,4,"MXN","100","116","PPD",null,true);
+                iva(em,1312,"100","16");
+                rep(em,a,b,2312,1312,7,10,"MXN","MXN","58","58","116","58",1,
+                    "50","8","1",null,null,"2.0");
+                rep(em,a,b,2313,1312,7,13,"MXN","MXN","58","58","58","0",2,
+                    "50","8","1",null,null,"2.0");
+                return null;
+            });
+            var financieroPue=resumen.consultar(actor,periodoDocumento(julio,1310),Seccion.FINANCIERO,0);
+            var filaPue=documento(financieroPue,"Documento",1310);
+            assertEquals("PAGADO_SEGUN_CFDI_PUE",filaPue.get(columna(financieroPue,"Estado de pago")));
+            assertNull(filaPue.get(columna(financieroPue,"Saldo al corte documentado")));
+            igual("0",filaPue.get(columna(financieroPue,"Saldo operativo")));
+            assertEquals("01",filaPue.get(columna(financieroPue,"Forma pago")));
+            assertTrue(financiera.historial(actor,a,1310).isEmpty());
+            financiera.marcarPorPagar(actor,a,1310,"El CFDI se emitió erróneamente como PUE; contraparte confirma saldo pendiente");
+            var correccionPue=resumen.consultar(actor,periodoDocumento(julio,1310),Seccion.FINANCIERO,0);
+            var filaCorregida=documento(correccionPue,"Documento",1310);
+            assertEquals("POR_PAGAR",filaCorregida.get(columna(correccionPue,"Estado de pago")));
+            igual("116",filaCorregida.get(columna(correccionPue,"Saldo operativo")));
+            assertNull(filaCorregida.get(columna(correccionPue,"Saldo al corte documentado")));
+            assertThrows(SecurityException.class,
+                ()->financiera.marcarPorPagar(lector,a,1310,"Lector sin permiso"));
+
+            // Pago total manual: conserva fecha de emisión sugerida y permite revertir
+            // por un evento compensatorio, sin eliminar el asiento/aplicación original.
+            var sugerencia=financiera.sugerirPagoTotal(actor,a,1311);
+            assertEquals(LocalDate.of(2026,7,3),sugerencia.fecha());
+            igual("116",sugerencia.pendiente());
+            long pagoManualTotal=financiera.liquidarTotal(actor,a,1311,sugerencia.fecha().atTime(12,0));
+            assertEquals(1,financiera.historial(actor,a,1311).size());
+            assertTrue(financiera.historial(actor,a,1311).get(0).admiteReversion());
+            var pagadoManual=resumen.consultar(actor,periodoDocumento(julio,1311),Seccion.FINANCIERO,0);
+            igual("0",documento(pagadoManual,"Documento",1311).get(columna(pagadoManual,"Saldo al corte documentado")));
+            financiera.revertirManual(actor,a,1311,pagoManualTotal,"Fecha de pago inicialmente capturada de forma equivocada");
+            assertTrue(financiera.historial(actor,a,1311).get(0).revertido());
+            assertFalse(financiera.historial(actor,a,1311).get(0).admiteReversion());
+            assertThrows(IllegalArgumentException.class,
+                ()->financiera.revertirManual(actor,a,1311,pagoManualTotal,"Segunda reversión"));
+            assertThrows(IllegalArgumentException.class,
+                ()->financiera.revertirManual(actor,b,1311,pagoManualTotal,"Titular diferente"));
+            var revertidoManual=resumen.consultar(actor,periodoDocumento(julio,1311),Seccion.FINANCIERO,0);
+            igual("116",documento(revertidoManual,"Documento",1311).get(columna(revertidoManual,"Saldo al corte documentado")));
+            assertTrue(financiera.aplicacionesNoVinculadas(actor,a,1311).isEmpty());
+            // La misma referencia se puede usar tras la reversión, sin duplicar el saldo.
+            financiera.liquidarTotal(actor,a,1311,LocalDateTime.of(2026,7,4,12,0));
+            var corregido=resumen.consultar(actor,periodoDocumento(julio,1311),Seccion.FINANCIERO,0);
+            igual("0",documento(corregido,"Documento",1311).get(columna(corregido,"Saldo al corte documentado")));
+
+            // Una factura sin consulta SAT no debe quedar bloqueada de forma
+            // permanente: aplica administrativamente el REP sin presumir vigencia fiscal.
+            assertEquals(2,financiera.referencias(actor,a,1312).size());
+            assertTrue(financiera.referencias(actor,a,1312).stream().allMatch(
+                EvidenciaFinancieraService.ReferenciaRep::candidataAplicable));
+            var antesRastreo=resumen.consultar(actor,periodoDocumento(julio,1312),Seccion.FINANCIERO,0);
+            assertEquals(2L,((Number)documento(antesRastreo,"Documento",1312)
+                .get(columna(antesRastreo,"REP listos para rastreo"))).longValue());
+            var primerRastreo=financiera.rastrearYAplicarRep(actor,a);
+            assertTrue(primerRastreo.detectados()>=2);
+            assertTrue(primerRastreo.aplicados()>=2);
+            assertTrue(financiera.referencias(actor,a,1312).isEmpty());
+            var despuesRastreo=resumen.consultar(actor,periodoDocumento(julio,1312),Seccion.FINANCIERO,0);
+            var facturaRastreada=documento(despuesRastreo,"Documento",1312);
+            igual("0",facturaRastreada.get(columna(despuesRastreo,"Saldo al corte documentado")));
+            assertEquals(0L,((Number)facturaRastreada.get(columna(despuesRastreo,"REP sin aplicar"))).longValue());
+            assertEquals(2,financiera.historial(actor,a,1312).size());
+            assertTrue(financiera.historial(actor,a,1312).stream().allMatch(
+                h->"COMPLEMENTO".equals(h.origen())&&!h.admiteReversion()));
+            financiera.rastrearYAplicarRep(actor,a);
+            assertEquals(2,financiera.historial(actor,a,1312).size());
+            assertThrows(SecurityException.class,()->financiera.rastrearYAplicarRep(lector,a));
         }
     }
 }
